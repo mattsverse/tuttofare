@@ -1,0 +1,8 @@
+{
+  "name": "tuttofare",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "packages/*"
+  ]
+}

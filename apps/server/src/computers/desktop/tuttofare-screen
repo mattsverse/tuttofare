@@ -1,0 +1,5 @@
+#!/bin/sh
+# Connects stdin and stdout to the box's VNC server, for Tuttofare's screen viewer.
+# `--check` answers whether this box has a screen at all.
+[ "$1" = --check ] && exit 0
+exec socat STDIO TCP:127.0.0.1:5900,retry=100,interval=0.2

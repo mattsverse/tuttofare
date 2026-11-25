@@ -1,0 +1,42 @@
+# Runs `just check` (format, clippy, lint, typecheck, stale API client, tests, release build) on every pull
+# request and on main. Integration tests use SQLite in a temp dir and fake docker/pi binaries, so no
+# services are needed.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      # Only the tools `just check` needs; nextest and watchexec would be compiled from source.
+      - uses: jdx/mise-action@v3
+        with:
+          install_args: rust bun just
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: just check
+        run: just check
