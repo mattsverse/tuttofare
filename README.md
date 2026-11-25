@@ -1,0 +1,321 @@
+# Tuttofare
+
+Run persistent agents. One Rust binary serves the API and the embedded web app.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `apps/server` | Rust server (axum, utoipa, sqlx). Binary: `tuttofare`. |
+| `apps/server/migrations/{sqlite,postgres}` | One migration per backend, same file name in both. |
+| `apps/web` | Vite + React 19 app (react-router, TanStack Query, TanStack AI, Tailwind v4, shadcn/ui on Base UI). Its chat reads the server's AG-UI stream with TanStack AI (`src/lib/agent-connection.ts`). |
+| `packages/api` | `@tuttofare/api`: the typed client generated from the server's OpenAPI document. |
+
+## Develop
+
+Tools come from `mise.toml` (`mise install`): Rust, bun, just, lefthook, cocogitto.
+
+```sh
+just setup        # bun install (+ lefthook install once this is a git repo)
+just dev          # API on 127.0.0.1:8787, web on http://127.0.0.1:8888
+```
+
+The first start with an empty database prints a one-time setup link (`/setup?token=…`). Open it to create
+the admin account.
+
+SQLite (`data/tuttofare.db`) is the default. For Postgres:
+
+```sh
+just dev-postgres   # TUTTOFARE_POSTGRES_PORT=55432 if 5432 is taken
+TUTTOFARE_DATABASE_URL=postgres://tuttofare:tuttofare@127.0.0.1:5432/tuttofare just dev
+```
+
+## API changes
+
+Routes are declared with `#[utoipa::path]` and registered through `utoipa_axum::routes!`, so the OpenAPI
+document always matches what the server serves. After changing a route or a schema:
+
+```sh
+just api          # writes packages/api/src/generated (openapi.json, types, sdk, TanStack Query options)
+```
+
+The web app imports everything from `@tuttofare/api`, for example
+`useQuery(listSessionsOptions())` or `useMutation(loginMutation())`. `just api-check` fails when the
+committed client is stale.
+
+## Auth
+
+- Email + password (Argon2id). First-run setup is guarded by a one-time token printed at start.
+- Server-side sessions: the database stores only the SHA-256 of each 32-byte token.
+- Browsers get an `HttpOnly; SameSite=Lax` cookie (`__Host-` and `Secure` when the origin is `https://`).
+  Scripts log in with `"delivery": "token"` and send `Authorization: Bearer <token>`.
+- Writes carrying a foreign `Origin` header are refused.
+- Handlers require sign-in by taking a `CurrentUser` argument.
+- New accounts come from invite links (`POST /api/v1/auth/sign-up` with the link's token); the first admin
+  from setup.
+
+## Spaces
+
+A space (`apps/server/src/spaces.rs`) owns agents, connectors, secrets, custom providers and the computer
+settings. People belong to spaces as an `owner` or a `member`:
+
+- **Members** make, run and talk to the space's agents, and turn its connectors on for them. **Owners** also
+  manage its connectors (one OAuth sign-in serves the whole space), secrets, model providers, computer
+  providers, members and invites. A space always keeps at least one owner.
+- **Isolation:** a space someone does not belong to, and everything in it, answers 404. Agents only see and
+  message agents of their own space (`list_agents`, `send_message`), and only use its connectors.
+- **Routes:** collections live under the space (`/api/v1/spaces/{space_id}/agents`, `…/connectors`,
+  `…/secrets`, `…/providers`, `…/custom-providers`, `…/computer-providers`, `…/agents/events`); items keep
+  their global ids (`/api/v1/agents/{id}`, `/api/v1/connectors/{id}`, …) and check the space they are in. The
+  web app's pages are under `/s/:spaceId`; links without a space open in the last one used.
+- **Invites:** `POST /api/v1/spaces/{space_id}/invites` makes a one-time link (`/invite?token=…`, 7 days,
+  only its SHA-256 is stored) with a role. Someone signed in accepts it with `POST /api/v1/invites/accept`;
+  anyone else signs up with it. The setup account gets a space called Personal.
+- Deleting a space needs its agents deleted first, so their processes and computers go with them.
+- Values encrypted with a space bound as associated data (secrets, connector credentials, endpoint keys) use
+  the space id. The migration to spaces gave each person's personal space their user id, so data from before
+  still decrypts.
+
+## Agent runtime
+
+Agents run on [pi](https://github.com/earendil-works/pi), one `pi --mode rpc` child process per agent
+(`apps/server/src/runtime`). The release is pinned in `runtime/install.rs` (`PI_VERSION` plus a SHA-256
+per platform). `serve` downloads it in the background into `data/runtimes/pi/<version>/` on first start;
+the Docker image installs it at build time with `tuttofare install-pi`. Set `TUTTOFARE_PI_BIN` to use
+another pi executable.
+
+Each process gets a cleared environment (only `PATH`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`), its own `HOME`,
+and `PI_OFFLINE=1`. To upgrade pi, run `just pi-checksums <version>`, paste the table into
+`install.rs`, bump `PI_VERSION`, and run `cargo test -p tuttofare-server -- --ignored real_pi`.
+
+## Agents and secrets
+
+An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
+
+- Files live in `<data-dir>/agents/<id>/`: `home` (pi settings, `instructions.md`), `work` (its working
+  directory) and `sessions` (history; pi starts with `--continue`, so a restart resumes the conversation).
+- `desired_state` survives restarts: `serve` resumes every running agent once it has bound its port, and
+  stops them (without changing the desired state) on shutdown. A pi that exits on its own restarts with
+  backoff (1 s doubling to 60 s); `status.last_error` says why.
+- `GET /api/v1/agents/{id}/events` streams the conversation as [AG-UI](https://docs.ag-ui.com) events
+  (`apps/server/src/agents/agui.rs`, built on the [`ag-ui`](https://crates.io/crates/ag-ui) crate's types): a
+  `MESSAGES_SNAPSHOT`, then live runs. A send's `run_id` and
+  `message_id` become the run's and pi's copy of the message, so a client sees its own ids; runs started
+  by triggers get new ids. Each run ends with a fresh snapshot of pi's history. `GET
+  /api/v1/spaces/{space_id}/agents/events` streams the status of every agent of the space (the web app's
+  sidebar).
+- Questions: dialogs pi opens (`select`, `confirm`, `input`, `editor`) wait for a person. They end the
+  AG-UI run with an `interrupt` outcome and show up in `status.pending_input` until answered with `POST /api/v1/agents/{id}/input/{request_id}`, the run
+  settles, or pi's own `timeout` passes. Every agent gets an `ask_user` tool for this (a pi extension
+  written to `home/.pi/agent/extensions/tuttofare-ask-user.ts` at each start, from
+  `apps/server/src/agents/ask_user.ts`). `status.settled_at` is when the agent last finished work.
+- Profiles: each agent has a `description` and a [DiceBear](https://www.dicebear.com) `avatar` (a style
+  from `AvatarStyle` and a seed). The web app draws avatars itself with `@dicebear/core`, loading each style
+  on demand; nothing is sent to DiceBear's servers.
+- Self-management: every agent also gets `get_profile`, `set_description`, `set_avatar`, `list_triggers`,
+  `create_schedule`, `update_schedule` and `delete_schedule` (`apps/server/src/agents/tools.ts`, written as
+  `tuttofare-tools.ts`). Each call is an `editor` dialog titled `tuttofare:tool` that the supervisor answers
+  itself (`agents/tools.rs`), so it needs no network access or credentials and reaches only that agent's
+  own row and triggers. Webhooks are listed but stay the person's to change.
+- Agent messages: `list_agents` shows the other agents of the same space (id, name, description, running), and
+  `send_message` (`to`: an id or exact name) delivers a prompt headed `[message from agent "<name>" (<id>)…]`
+  through the same path as triggers. A reply is a new `send_message`; stopped agents are refused.
+- Sub-agents (`agents/subagents.rs`): an agent can start helpers for work that would block it.
+  `spawn_subagent` (task, prompt, optional name and model) creates an agent row with a `parent_id`
+  and returns at once; `list_subagents`, `message_subagent` (`urgent` steers: pi reads it after the
+  current step) and `stop_subagent` follow up. A sub-agent shares the working directory and computer
+  of the agent at the top of its tree, gets its parent's model, instructions and connectors, and has
+  only the computer tools and `message_parent`: no `ask_user` (questions go to the parent, which
+  orchestrates), no self-management, no messages to other agents. Each time it settles, its last
+  message is stored as `subtask.result` and delivered to the parent headed `[sub-agent "<name>"
+  (<id>) finished: <task>]`. Sub-agents idle for 10 minutes stop; a message from the parent starts
+  them again with their conversation. Done ones are deleted 10 minutes after their report unless
+  given new work (a sweep every minute); failed and cancelled ones stay until cleared. `max_subagents` (default 5, 0 to 20, 0 turns the tools off)
+  caps how many run at once. Sub-agents are left out of `GET /spaces/{space_id}/agents` and `list_agents`; `GET
+  /agents/{id}/subagents` lists them, `DELETE` there clears those not working. Stopping or deleting
+  an agent does the same to its sub-agents. Only one level is allowed (`MAX_DEPTH`); the rest walks
+  `parent_id`, so deeper trees need no other change.
+- Secrets (`/api/v1/spaces/{space_id}/secrets`, owners only) are per-space environment variables, such as
+  `ANTHROPIC_API_KEY`, given to that space's agents at start. They are encrypted with XChaCha20-Poly1305 under `TUTTOFARE_SECRET_KEY`
+  or `<data-dir>/secret.key` (created on first start; back it up). Values are write-only.
+  `BOAT_API_KEY` is the exception: it is stored the same way, but managed in Settings → Computers rather
+  than the secrets API, which hides and refuses it, and it is never given to agents (`secrets::SERVER_ONLY`).
+- One server per data directory (`<data-dir>/tuttofare.lock`). Running several servers against one
+  Postgres database is not supported yet: each would start every agent.
+
+Tests use `apps/server/tests/fixtures/fake-pi` in place of pi.
+
+## Providers
+
+Agents pick a model as `provider/model` from `GET /api/v1/providers` (`apps/server/src/providers`):
+
+- **Built-in:** pi's API-key providers, pinned per pi release in `runtime/catalog.rs` (variable, name, pi
+  provider ids; OAuth-only and multi-variable providers are left out). Connecting one stores the key as the
+  space's secret of that name, such as `ANTHROPIC_API_KEY`. Models come from pi itself: one throwaway
+  `pi --mode rpc` with placeholder keys answers `get_available_models` offline, cached per server run.
+- **OpenAI-compatible endpoints** (`/api/v1/custom-providers`): name, id, base URL, optional encrypted key
+  and a model list (`probe` reads `GET {base_url}/models`). At launch every endpoint of the space is written
+  to the agent's `~/.pi/agent/models.json` (Tuttofare owns that file); keys go in as
+  `TUTTOFARE_PROVIDER_KEY_<ID>` variables, and keyless endpoints get the placeholder `not-needed`, since pi
+  requires one.
+- Creating or switching an agent to a built-in provider without its key, or to an unknown provider, is
+  refused. Endpoints in use cannot be deleted; editing one restarts its running agents.
+
+When bumping pi, `cargo test -p tuttofare-server -- --ignored real_pi` also checks the provider table.
+
+## Computers
+
+An agent can have one computer: a Linux box of its own (`apps/server/src/computers`), set up from the
+agent's panel or `POST /api/v1/agents/{id}/computer`.
+
+- **Choosing a provider:** Settings → Computers (`/api/v1/spaces/{space_id}/computer-providers`) lists each
+  provider, whether it works for the space, and its default. `PUT …/computer-providers/default` sets the
+  default (stored in `spaces.computer_provider`); while it is not available, the first available provider is
+  the default. Providers on the space's own account (boat.dev, `key` is `missing` or `connected`) are connected with
+  `PUT /computer-providers/{kind}/key`, which checks the key with the provider before storing it, and
+  disconnected with `DELETE`. Creating a computer without `provider` uses the default.
+- **Lifecycle:** a computer starts asleep and nothing exists on the provider until it first wakes. Using it
+  wakes it (creating the box when missing); a sweep every 30 s puts boxes to sleep after
+  `auto_sleep_minutes` without use (default 15; 0 never). Sleeping stops running programs and keeps files.
+  People can also wake and sleep it by hand (`/computer/wake`, `/computer/sleep`).
+- **Agent tools:** agents with a computer get `computer_run`, `computer_read_file`, `computer_write_file`
+  and `computer_sleep` (`computers/computer.ts`, written as `tuttofare-computer.ts`), answered by the
+  supervisor over the same dialog bridge as the self-management tools. Commands run as root in `/root`,
+  with bash when the image has it, under coreutils `timeout` (default 120 s, at most 30 min); each output
+  stream keeps its last 64 KiB. pi's built-in tools still work in the agent's `work` directory on the server.
+  Adding or deleting a computer restarts a running agent so its tools change.
+- **Screen:** each computer's `screen` says how it is shown: `vnc` (Docker) or `embed` (boat.dev).
+  Docker computers on the `tuttofare-desktop` image have a desktop (Xfce on Xvfb, 1280×800, with
+  Firefox ESR) that people can watch and take over from the agent's panel. `GET
+  /api/v1/agents/{id}/computer/screen` is a WebSocket carrying VNC, which the web app shows with
+  [noVNC](https://github.com/novnc/noVNC). It opens view-only; "Take control" sends the person's
+  keyboard and mouse. Inside the box x11vnc listens on localhost only, and each viewer is bridged to it with
+  `tuttofare-screen` (socat) over the provider's exec, so no port is published and Tuttofare's sign-in is the
+  only way in. The socket refuses foreign `Origin`s, wakes the box, and keeps it awake while open. GUI
+  programs the agent starts with `computer_run` show up on the screen (`DISPLAY=:0`).
+- **Providers:** people choose one per computer. `GET /api/v1/spaces/{space_id}/computer-providers` lists
+  them and whether each works for the space right now, with what the image field means there (`image_hint`). A
+  provider is a variant of `computers::provider::Provider` plus a module beside `docker.rs`; providers that
+  act on the space's own account get its `Credentials`.
+- **Docker** (the first provider) drives the `docker` command (`TUTTOFARE_DOCKER_BIN`), so it uses the
+  server user's context or `DOCKER_HOST`. Each computer is a container `tuttofare-computer-<id>` from
+  `TUTTOFARE_DOCKER_IMAGE` (default `tuttofare-desktop`) or an image chosen per computer, under `--init`,
+  with `/root` on the named volume `tuttofare-computer-<id>-home`. `tuttofare-desktop` is built by
+  Tuttofare from `computers/desktop/` (sent to `docker build` as a tar), tagged with the hash of those
+  files, as soon as a computer asks for it; the first build downloads about 1.3 GB. Any other image (such as
+  `ubuntu:24.04`) runs `sleep infinity` and has no screen.
+  Sleep is `docker stop`, wake is `docker start`. Deleting the computer or its agent removes both; any left
+  behind carry the labels `tuttofare.computer` and `tuttofare.agent`. The container image of Tuttofare
+  itself has no `docker` command: to use this provider there, install the CLI and mount the engine's
+  socket. Containers get Docker's default isolation and network access, so treat an agent's computer as
+  trusted with whatever the engine can reach.
+
+- **boat.dev** (`computers/boat.rs`) runs each computer as a [boat](https://boat.dev) sandbox, a full
+  Ubuntu VM, on the boat account of the agent's space: it is available once an owner connects a boat API key in
+  Settings → Computers (kept as the space's secret `BOAT_API_KEY`), and every call (the auto-sleep sweep too) uses that key. The image is `ubuntu`
+  (boat's desktop image) or the name of a saved snapshot, sent as `from`. Sandboxes are created with
+  `noEnv` (nothing from the boat account's environments reaches the box), no boat auto-stop (Tuttofare's
+  sweep stops them; trial accounts, which require one, get 2 hours) and the labels `tuttofare.computer`
+  and `tuttofare.agent`. Sleep is a boat stop (the disk is kept as a snapshot for at least 14 days), wake
+  is a resume, delete removes the sandbox and its snapshots. boat runs commands as its own user from a
+  shell string without standard input, so the provider quotes the argv, runs it with `sudo` as root in
+  `/root`, and stages standard input in a temporary file; commands past boat's 600 s limit run detached
+  and are followed on the attach stream. The screen is boat's own desktop stream: `POST
+  /api/v1/agents/{id}/computer/desktop` returns a fresh URL that carries an access token and must be
+  opened within 10 minutes; the web app shows it in a frame and wakes the computer every minute while it
+  is open. `TUTTOFARE_BOAT_API_URL` changes the API base (default `https://boat.dev/api/v1`).
+
+Tests use `apps/server/tests/fixtures/fake-docker` in place of docker and `tests/common/fake_boat.rs` in
+place of the boat API (it runs commands with the local `sh` in a temporary home). `cargo test -p tuttofare-server --
+--ignored real_docker` runs a real container.
+
+## Connectors
+
+Connectors are MCP servers (streamable HTTP) a space's owner adds once in Settings → Connectors and members turn on per agent
+(`apps/server/src/connectors`). pi speaks MCP itself; Tuttofare keeps the credentials.
+
+- **Agents never see credentials.** Each launch writes `~/.pi/agent/mcp.json` (Tuttofare owns it) with one
+  server per connector the agent uses. Each points at `/api/v1/mcp/{id}` on this server, with
+  `Authorization: Bearer ${TUTTOFARE_MCP_TOKEN}`, a token that lasts as long as that process. That endpoint
+  forwards each request to the real server with the connector's credentials and streams the answer back. It
+  carries MCP's own protocol for pi only, so it is not in the OpenAPI document. pi reaches it on the bound
+  listen address (`0.0.0.0` becomes `127.0.0.1`).
+- **Headers:** fixed headers such as `Authorization: Bearer …` or `X-API-Key`, stored encrypted like secrets.
+  Only their names are returned.
+- **OAuth:** "Sign in" follows the MCP authorization spec: protected resource metadata (RFC 9728), then the
+  authorization server's metadata (RFC 8414 / OpenID). The client is one registered by hand (client ID,
+  optional secret), else Tuttofare's client ID metadata document (`/api/v1/connectors/oauth/client.json`, only
+  when the origin is `https://`), else dynamic client registration. The flow uses PKCE S256 and the `resource`
+  indicator, and the browser comes back to `/api/v1/connectors/oauth/callback`; register that as the redirect
+  URL for a hand-made client. Tuttofare stores the tokens encrypted and refreshes them before they expire or
+  when the server refuses one, so running agents need no restart. A refused refresh asks the person to sign in
+  again (`auth_error`).
+- `exposure` is pi's: `codemode` (default), `deferred` or `direct`. Tools are named `mcp__<id>__<tool>`.
+- Editing a connector, finishing a sign-in or changing an agent's connectors restarts the running agents
+  concerned. "Check connection" (`POST /api/v1/connectors/{id}/check`) lists the server's tools.
+- Like custom providers, the server makes these requests itself, so a connector can reach whatever this
+  server can reach.
+
+### Catalog
+
+Owners can also install connectors from a shared catalog (`apps/server/src/connectors/catalog.rs`): the
+[`tuttofare-connectors`](https://github.com/mattsverse/tuttofare-connectors) repository, where anyone
+contributes an entry by pull request.
+
+- The server fetches the catalog's `index.json` from `TUTTOFARE_CONNECTOR_CATALOG` (`--connector-catalog`;
+  default: that repository's `main` branch) and caches it for 10 minutes. When a fetch fails it keeps
+  using the last catalog it got, and without one `GET /api/v1/connector-catalog` answers 503. An empty
+  value turns the catalog off.
+- An entry is a remote server's URL, `exposure`, authentication (`none`, `headers` or `oauth`) and the
+  `inputs` an owner fills in. The inputs are a subset of JSON Schema: string properties with `title`,
+  `description`, `enum`, `default`, `format` (`password` or `uri`), `minLength`, `maxLength` and
+  `examples`. `{{input}}` places a value in the URL (percent-encoded unless `uri`) or in a header value.
+  `password` inputs may only go in headers, so they are stored encrypted with the connector's
+  credentials. Entries that break a rule or use other keywords are left out with a warning.
+- `POST /api/v1/spaces/{space_id}/connectors/install` with `catalog_id` and `inputs` checks the inputs,
+  fills in the templates and creates an ordinary connector, which records `catalog_id` and
+  `catalog_version`. From then on it is edited like any other connector, and later catalog changes do
+  not touch it.
+
+## Triggers
+
+Triggers message an agent without a person (`apps/server/src/triggers`), as a normal prompt that is
+queued as a follow-up while the agent is busy. Each message starts with a header such as
+`[schedule trigger "Digest" at …]`.
+
+- **Schedules:** 5-field cron in an IANA time zone. Days of the week must be names (`Mon-Fri`), because
+  `jiff-cron` numbers them differently from standard cron. A background task claims each due run with a
+  conditional update, so it fires once. Runs missed while the server was down fire once on start, then
+  the schedule continues from now.
+- **Webhooks:** `POST /api/v1/hooks/{token}`, no sign-in. Only the token's SHA-256 is stored, the URL is
+  shown once (rotate it with `POST /api/v1/triggers/{id}/token`), and request logs redact the path. The body
+  (64 KiB max) is appended as untrusted input. Answers 503 when the agent is stopped, paused or not ready,
+  so senders retry.
+- Triggers never start a stopped agent; such runs are recorded as skipped in `last_result`.
+
+## Checks and commits
+
+```sh
+just check        # fmt, clippy, oxlint, typecheck, api-check, tests, release build
+```
+
+`lefthook.yml` runs formatting, lint, typecheck and api-check on commit, tests on push, and checks commit
+messages are [Conventional Commits](https://www.conventionalcommits.org) with `cog verify`.
+
+## Release
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please): every push to `main`
+updates a release PR from the Conventional Commits since the last tag. Merging it bumps the version in
+`Cargo.toml`/`Cargo.lock`, writes `CHANGELOG.md`, tags `vX.Y.Z` and runs `.github/workflows/publish.yml`,
+which pushes the image to `ghcr.io/<owner>/<repo>` (`X.Y.Z`, `X.Y`, `latest`). Run `publish` by hand to
+republish a tag.
+
+```sh
+just build                    # target/release/tuttofare with the web app embedded
+docker build -t tuttofare .   # or the container image
+tuttofare serve --origin https://tuttofare.example.com --listen 0.0.0.0:8080
+```
+
+Configuration is flags or env: `TUTTOFARE_DATABASE_URL`, `TUTTOFARE_LISTEN`, `TUTTOFARE_ORIGIN`,
+`TUTTOFARE_DATA_DIR`, `TUTTOFARE_SECRET_KEY`, `TUTTOFARE_RUNTIME_DIR`, `TUTTOFARE_PI_BIN`,
+`TUTTOFARE_DOCKER_BIN`, `TUTTOFARE_DOCKER_IMAGE`, `RUST_LOG`.

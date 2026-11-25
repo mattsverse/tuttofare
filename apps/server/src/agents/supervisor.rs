@@ -1,0 +1,963 @@
+//! Keeps one pi process per running agent.
+//!
+//! Each running agent has a supervising task that starts pi, forwards its events, and restarts it
+//! with exponential backoff when it exits on its own. An agent's event channel outlives its
+//! processes, so subscribers keep their stream across restarts.
+//!
+//! Files live in `<agents_dir>/<id>/`: `home` (pi settings and credentials), `work` (the working
+//! directory) and `sessions` (conversation history, resumed with `--continue`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, oneshot};
+use tokio::task::JoinHandle;
+use utoipa::ToSchema;
+
+use super::agui::Chat;
+use super::subagents;
+use super::tools::{self, ToolCall};
+use crate::computers::{self, Computers};
+use crate::connectors::Connectors;
+use crate::db::Db;
+use crate::runtime::{DIALOG_METHODS, PiProcess, RpcError, Runtime, SpawnOptions};
+use crate::secrets::{self, Cipher};
+use crate::time::now_millis;
+use crate::triggers::Scheduler;
+
+const MIN_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// A process that ran this long counts as healthy, and the backoff starts over.
+const STABLE_AFTER: Duration = Duration::from_secs(60);
+/// How long pi gets to finish pending work after its stdin closes.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+const EVENT_BUFFER: usize = 1024;
+/// How long pi may take to answer its first command before the start counts as failed.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// A pi extension that gives every agent an `ask_user` tool.
+const ASK_USER_EXTENSION: &str = include_str!("ask_user.ts");
+
+/// Where an agent's process is in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Stopped,
+    Starting,
+    Running,
+    /// pi failed to start or exited; the supervisor retries after a delay.
+    Backoff,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct AgentStatus {
+    pub state: RunState,
+    /// True while pi works on a prompt, from `agent_start` to `agent_settled`.
+    pub busy: bool,
+    /// Why the last start failed or the process exited.
+    pub last_error: Option<String>,
+    /// Unplanned restarts since the agent was started.
+    pub restarts: u32,
+    /// Questions the agent is waiting on, oldest first. Answer them with `answerInput`.
+    pub pending_input: Vec<InputRequest>,
+    /// When the agent last finished its work (`agent_settled`), in epoch milliseconds. Not kept
+    /// across server restarts.
+    pub settled_at: Option<i64>,
+}
+
+impl Default for AgentStatus {
+    fn default() -> Self {
+        Self {
+            state: RunState::Stopped,
+            busy: false,
+            last_error: None,
+            restarts: 0,
+            pending_input: Vec::new(),
+            settled_at: None,
+        }
+    }
+}
+
+/// The kind of answer a question expects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    /// One of `options` (a `value`).
+    Select,
+    /// Yes or no (`confirmed`).
+    Confirm,
+    /// One line of text (a `value`).
+    Input,
+    /// Multi-line text, starting from `prefill` (a `value`).
+    Editor,
+}
+
+/// A question pi asked through an extension dialog, waiting for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct InputRequest {
+    pub id: String,
+    pub kind: InputKind,
+    pub title: String,
+    pub message: Option<String>,
+    pub options: Vec<String>,
+    pub placeholder: Option<String>,
+    pub prefill: Option<String>,
+    /// When pi gives up and answers by itself, in epoch milliseconds.
+    pub expires_at: Option<i64>,
+}
+
+impl InputRequest {
+    /// Reads a pi `extension_ui_request` that opens a dialog.
+    fn from_pi(event: &Value) -> Option<Self> {
+        let method = event["method"].as_str()?;
+        if !DIALOG_METHODS.contains(&method) {
+            return None;
+        }
+        let kind: InputKind = serde_json::from_value(json!(method)).ok()?;
+        let text = |key: &str| event[key].as_str().map(str::to_owned);
+        Some(Self {
+            id: text("id")?,
+            kind,
+            title: text("title").unwrap_or_default(),
+            message: text("message"),
+            options: event["options"].as_array().map_or_default(|options| {
+                options
+                    .iter()
+                    .filter_map(|option| option.as_str().map(str::to_owned))
+                    .collect()
+            }),
+            placeholder: text("placeholder"),
+            prefill: text("prefill"),
+            expires_at: event["timeout"]
+                .as_i64()
+                .map(|timeout| now_millis() + timeout),
+        })
+    }
+}
+
+/// An answer to an [`InputRequest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputAnswer {
+    Value(String),
+    Confirmed(bool),
+    Cancelled,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AnswerError {
+    #[error("the agent is not waiting for this answer")]
+    NotPending,
+    #[error("this answer does not fit the question")]
+    Mismatch,
+    #[error(transparent)]
+    Rpc(#[from] RpcError),
+}
+
+/// A status change of one agent, for watchers of every agent.
+#[derive(Debug, Clone)]
+pub struct StatusChange {
+    pub agent_id: String,
+    pub status: AgentStatus,
+}
+
+/// What subscribers of an agent receive.
+#[derive(Debug, Clone)]
+pub enum AgentEvent {
+    Status(AgentStatus),
+    /// An AG-UI event for the agent's conversation (see [`super::agui`]).
+    Agui(ag_ui::Event),
+}
+
+#[derive(Clone)]
+pub struct Supervisor {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Supervisor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Supervisor").finish_non_exhaustive()
+    }
+}
+
+struct Inner {
+    db: Db,
+    runtime: Runtime,
+    cipher: Cipher,
+    /// Woken when an agent changes its own schedules.
+    scheduler: Scheduler,
+    /// Answers the computer tools of agents that have a computer.
+    computers: Computers,
+    /// Gives agents their connectors (MCP servers).
+    connectors: Connectors,
+    agents_dir: PathBuf,
+    handles: Mutex<HashMap<String, Arc<Handle>>>,
+    changes: broadcast::Sender<StatusChange>,
+}
+
+struct Handle {
+    id: String,
+    changes: broadcast::Sender<StatusChange>,
+    events: broadcast::Sender<AgentEvent>,
+    status: Mutex<AgentStatus>,
+    /// Turns pi events into AG-UI events. Its lock is held while they are sent, so a subscriber
+    /// that catches up under it misses nothing and sees nothing twice.
+    chat: Mutex<Chat>,
+    process: Mutex<Option<Arc<PiProcess>>>,
+    /// The supervising task. Held across start and stop so the two never interleave and two
+    /// processes never share one session directory.
+    run: tokio::sync::Mutex<Option<Run>>,
+}
+
+struct Run {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl Handle {
+    fn update(&self, change: impl FnOnce(&mut AgentStatus)) {
+        let snapshot = {
+            let mut status = lock(&self.status);
+            let before = status.clone();
+            change(&mut status);
+            (*status != before).then(|| status.clone())
+        };
+        if let Some(status) = snapshot {
+            let running = status.state == RunState::Running;
+            publish(
+                &self.changes,
+                StatusChange {
+                    agent_id: self.id.clone(),
+                    status: status.clone(),
+                },
+            );
+            publish(&self.events, AgentEvent::Status(status));
+            if !running {
+                self.emit(Chat::stopped);
+            }
+        }
+    }
+
+    /// Runs `step` on the conversation and sends the AG-UI events it returns.
+    fn emit(&self, step: impl FnOnce(&mut Chat) -> Vec<ag_ui::Event>) {
+        let mut chat = lock(&self.chat);
+        for event in step(&mut chat) {
+            publish(&self.events, AgentEvent::Agui(event));
+        }
+    }
+
+    /// pi settled: `history` is the conversation it stored, when it could be read.
+    fn settle(&self, history: Option<&[Value]>) {
+        self.update(|status| {
+            status.busy = false;
+            status.settled_at = Some(now_millis());
+            // A settled run waits for nothing; dialogs it opened are gone.
+            status.pending_input.clear();
+        });
+        self.emit(|chat| chat.settle(history));
+    }
+
+    fn forward(self: &Arc<Self>, event: &Value) {
+        match event.get("type").and_then(Value::as_str) {
+            Some("agent_start") => self.update(|status| status.busy = true),
+            Some("extension_ui_request") => {
+                if let Some(request) = InputRequest::from_pi(event) {
+                    if let Some(expires_at) = request.expires_at {
+                        // pi answers by itself at the deadline and tells nobody.
+                        let handle = Arc::downgrade(self);
+                        let id = request.id.clone();
+                        let wait = u64::try_from(expires_at - now_millis()).unwrap_or(0);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            if let Some(handle) = handle.upgrade() {
+                                handle.update(|status| status.pending_input.retain(|r| r.id != id));
+                                handle.emit(|chat| {
+                                    chat.resolved(&id);
+                                    Vec::new()
+                                });
+                            }
+                        });
+                    }
+                    self.update(|status| status.pending_input.push(request.clone()));
+                    self.emit(|chat| chat.ask(&request));
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.emit(|chat| chat.event(event));
+    }
+}
+
+impl Supervisor {
+    /// # Errors
+    ///
+    /// When `agents_dir` cannot be made absolute.
+    pub fn new(
+        db: Db,
+        runtime: Runtime,
+        cipher: Cipher,
+        scheduler: Scheduler,
+        computers: Computers,
+        connectors: Connectors,
+        agents_dir: &Path,
+    ) -> std::io::Result<Self> {
+        // pi resolves HOME and --session-dir from its own working directory, so they must be
+        // absolute.
+        let agents_dir = std::path::absolute(agents_dir)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                db,
+                runtime,
+                cipher,
+                scheduler,
+                computers,
+                connectors,
+                agents_dir,
+                handles: Mutex::default(),
+                changes: broadcast::channel(EVENT_BUFFER).0,
+            }),
+        })
+    }
+
+    /// Status changes of every agent from now on.
+    #[must_use]
+    pub fn watch_all(&self) -> broadcast::Receiver<StatusChange> {
+        self.inner.changes.subscribe()
+    }
+
+    /// Answers a question the agent is waiting on.
+    ///
+    /// # Errors
+    ///
+    /// When the agent is not waiting for `request_id`, the answer does not fit the question, or
+    /// pi is not running to take it.
+    pub fn answer(
+        &self,
+        id: &str,
+        request_id: &str,
+        answer: InputAnswer,
+    ) -> Result<(), AnswerError> {
+        let handle = lock(&self.inner.handles)
+            .get(id)
+            .cloned()
+            .ok_or(AnswerError::NotPending)?;
+        let kind = lock(&handle.status)
+            .pending_input
+            .iter()
+            .find(|request| request.id == request_id)
+            .map(|request| request.kind)
+            .ok_or(AnswerError::NotPending)?;
+        let (key, value) = match (kind, answer) {
+            (_, InputAnswer::Cancelled) => ("cancelled", Value::Bool(true)),
+            (InputKind::Confirm, InputAnswer::Confirmed(confirmed)) => {
+                ("confirmed", Value::Bool(confirmed))
+            }
+            (InputKind::Confirm, InputAnswer::Value(_)) | (_, InputAnswer::Confirmed(_)) => {
+                return Err(AnswerError::Mismatch);
+            }
+            (_, InputAnswer::Value(value)) => ("value", Value::String(value)),
+        };
+        let process = lock(&handle.process).clone().ok_or(RpcError::Closed)?;
+        let response = serde_json::Map::from_iter([(key.to_owned(), value)]);
+        process.answer_dialog(request_id, response)?;
+        handle.update(|status| {
+            status
+                .pending_input
+                .retain(|request| request.id != request_id);
+        });
+        handle.emit(|chat| {
+            chat.resolved(request_id);
+            Vec::new()
+        });
+        Ok(())
+    }
+
+    /// A client is about to send as AG-UI run `run_id`, with its user message (id and text) if
+    /// any. The run pi starts next takes that id.
+    pub fn expect_run(&self, id: &str, run_id: &str, message: Option<(String, String)>) {
+        self.handle(id).emit(|chat| {
+            chat.expect(run_id.to_owned(), message);
+            Vec::new()
+        });
+    }
+
+    /// The send for `run_id` started no run: end the clients' wait for it.
+    pub fn release_run(&self, id: &str, run_id: &str, message_id: Option<&str>) {
+        self.handle(id)
+            .emit(|chat| chat.release(run_id, message_id));
+    }
+
+    /// AG-UI events that bring a new subscriber up to date (after a snapshot of the conversation),
+    /// and every event after them.
+    #[must_use]
+    pub fn subscribe_chat(&self, id: &str) -> (Vec<ag_ui::Event>, broadcast::Receiver<AgentEvent>) {
+        let handle = self.handle(id);
+        let chat = lock(&handle.chat);
+        (chat.catch_up(), handle.events.subscribe())
+    }
+
+    /// `history` as a `MESSAGES_SNAPSHOT` under the ids the agent's messages were streamed with.
+    #[must_use]
+    pub fn snapshot(&self, id: &str, history: &[Value]) -> ag_ui::Event {
+        lock(&self.handle(id).chat).snapshot(history)
+    }
+
+    #[must_use]
+    pub fn runtime(&self) -> &Runtime {
+        &self.inner.runtime
+    }
+
+    #[must_use]
+    pub fn db(&self) -> &Db {
+        &self.inner.db
+    }
+
+    #[must_use]
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.inner.scheduler
+    }
+
+    #[must_use]
+    pub fn computers(&self) -> &Computers {
+        &self.inner.computers
+    }
+
+    #[must_use]
+    pub fn connectors(&self) -> &Connectors {
+        &self.inner.connectors
+    }
+
+    #[must_use]
+    pub fn agent_dir(&self, id: &str) -> PathBuf {
+        self.inner.agents_dir.join(id)
+    }
+
+    #[must_use]
+    pub fn status(&self, id: &str) -> AgentStatus {
+        lock(&self.inner.handles)
+            .get(id)
+            .map_or_default(|handle| lock(&handle.status).clone())
+    }
+
+    /// The current status and every event after it.
+    #[must_use]
+    pub fn subscribe(&self, id: &str) -> (AgentStatus, broadcast::Receiver<AgentEvent>) {
+        let handle = self.handle(id);
+        let events = handle.events.subscribe();
+        let status = lock(&handle.status).clone();
+        (status, events)
+    }
+
+    /// The running pi process, if there is one right now.
+    #[must_use]
+    pub fn process(&self, id: &str) -> Option<Arc<PiProcess>> {
+        lock(&self.inner.handles)
+            .get(id)
+            .and_then(|handle| lock(&handle.process).clone())
+    }
+
+    /// The running pi process, waiting up to `timeout` for one that is starting or restarting.
+    pub async fn wait_running(&self, id: &str, timeout: Duration) -> Option<Arc<PiProcess>> {
+        // Subscribe before looking, so a start in between is not missed.
+        let (_, mut events) = self.subscribe(id);
+        if let Some(process) = self.process(id) {
+            return Some(process);
+        }
+        let deadline = tokio::time::sleep(timeout);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = &mut deadline => return None,
+                event = events.recv() => match event {
+                    Ok(AgentEvent::Status(status)) if status.state == RunState::Running => {
+                        if let Some(process) = self.process(id) {
+                            return Some(process);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                    _ => {}
+                },
+            }
+        }
+    }
+
+    /// Starts supervising the agent. Does nothing if it is already supervised.
+    pub async fn start(&self, id: &str) {
+        let handle = self.handle(id);
+        let mut run = handle.run.lock().await;
+        if run.as_ref().is_some_and(|run| !run.task.is_finished()) {
+            return;
+        }
+        handle.update(|status| status.restarts = 0);
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(supervise(
+            Arc::clone(&self.inner),
+            id.to_owned(),
+            Arc::clone(&handle),
+            stopped,
+        ));
+        *run = Some(Run { stop, task });
+    }
+
+    /// Stops the agent's process and waits for it to exit.
+    pub async fn stop(&self, id: &str) {
+        // The process is going away; so is its way to the connectors.
+        self.inner.connectors.revoke_agent(id);
+        let Some(handle) = lock(&self.inner.handles).get(id).cloned() else {
+            return;
+        };
+        let mut run = handle.run.lock().await;
+        if let Some(run) = run.take() {
+            // Fails only when the task already ended, which the wait below then finds.
+            if run.stop.send(()).is_err() {
+                tracing::debug!(agent = %id, "the supervising task had already ended");
+            }
+            if let Err(error) = run.task.await {
+                tracing::error!(agent = %id, %error, "the supervising task failed");
+            }
+        }
+    }
+
+    pub async fn restart(&self, id: &str) {
+        self.stop(id).await;
+        self.start(id).await;
+    }
+
+    /// Stops the agent, ends its subscribers' streams and deletes its files.
+    ///
+    /// # Errors
+    ///
+    /// When its files cannot be deleted.
+    pub async fn forget(&self, id: &str) -> std::io::Result<()> {
+        self.stop(id).await;
+        lock(&self.inner.handles).remove(id);
+        match tokio::fs::remove_dir_all(self.agent_dir(id)).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Starts every agent whose desired state is running. Called once at server start.
+    ///
+    /// # Errors
+    ///
+    /// When the agents cannot be read from the database.
+    pub async fn resume_all(&self) -> Result<usize, crate::error::ApiError> {
+        let ids = super::running_ids(&self.inner.db).await?;
+        for id in &ids {
+            self.start(id).await;
+        }
+        Ok(ids.len())
+    }
+
+    /// Stops every process without changing desired states, so they resume on the next start.
+    pub async fn shutdown_all(&self) {
+        let ids: Vec<String> = lock(&self.inner.handles).keys().cloned().collect();
+        futures_util::future::join_all(ids.iter().map(|id| self.stop(id))).await;
+    }
+
+    fn handle(&self, id: &str) -> Arc<Handle> {
+        Arc::clone(
+            lock(&self.inner.handles)
+                .entry(id.to_owned())
+                .or_insert_with(|| {
+                    Arc::new(Handle {
+                        chat: Mutex::new(Chat::new(id)),
+                        id: id.to_owned(),
+                        changes: self.inner.changes.clone(),
+                        events: broadcast::channel(EVENT_BUFFER).0,
+                        status: Mutex::default(),
+                        process: Mutex::default(),
+                        run: tokio::sync::Mutex::default(),
+                    })
+                }),
+        )
+    }
+}
+
+async fn supervise(
+    inner: Arc<Inner>,
+    id: String,
+    handle: Arc<Handle>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let stopped = |status: &mut AgentStatus| {
+        status.state = RunState::Stopped;
+        status.busy = false;
+        status.pending_input.clear();
+    };
+    let mut backoff = MIN_BACKOFF;
+    loop {
+        handle.update(|status| {
+            status.state = RunState::Starting;
+            status.busy = false;
+        });
+        let launched = tokio::select! {
+            launched = inner.launch(&id) => launched,
+            _ = &mut stop => {
+                handle.update(stopped);
+                return;
+            }
+        };
+        match launched {
+            // The agent was deleted.
+            Ok(None) => {
+                handle.update(stopped);
+                return;
+            }
+            Ok(Some(pi)) => {
+                let pi = Arc::new(pi);
+                // Running means pi answers, not just that the process exists.
+                let ready = tokio::select! {
+                    ready = tokio::time::timeout(READY_TIMEOUT, pi.request(json!({"type": "get_state"}))) => ready,
+                    _ = &mut stop => {
+                        stop_pi(&pi, &id).await;
+                        handle.update(stopped);
+                        return;
+                    }
+                };
+                if let Err(error) = flatten_ready(ready) {
+                    stop_pi(&pi, &id).await;
+                    let message = with_stderr(format!("pi did not start: {error}"), &pi);
+                    tracing::warn!(agent = %id, "{message}");
+                    handle.update(|status| {
+                        status.state = RunState::Backoff;
+                        status.last_error = Some(message);
+                    });
+                    if !sleep_or_stop(&mut backoff, &mut stop).await {
+                        handle.update(stopped);
+                        return;
+                    }
+                    continue;
+                }
+                *lock(&handle.process) = Some(Arc::clone(&pi));
+                // Show watchers the conversation the fresh process resumed. Before the status
+                // says running, so a client that waits for that and then connects gets one
+                // snapshot (its own), not two.
+                if let Some(history) = history(&pi).await {
+                    handle.emit(|chat| vec![chat.snapshot(&history)]);
+                }
+                handle.update(|status| {
+                    status.state = RunState::Running;
+                    status.last_error = None;
+                });
+                let started = Instant::now();
+                let stop_requested = watch(&inner, &handle, &pi, &mut stop).await;
+                *lock(&handle.process) = None;
+                if stop_requested {
+                    stop_pi(&pi, &id).await;
+                    handle.update(stopped);
+                    return;
+                }
+                let exit = match pi.shutdown(SHUTDOWN_GRACE).await {
+                    Ok(status) => status.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                let message = with_stderr(format!("pi exited unexpectedly ({exit})"), &pi);
+                tracing::warn!(agent = %id, "{message}");
+                handle.update(|status| {
+                    status.state = RunState::Backoff;
+                    status.busy = false;
+                    status.pending_input.clear();
+                    status.last_error = Some(message);
+                    status.restarts += 1;
+                });
+                if started.elapsed() >= STABLE_AFTER {
+                    backoff = MIN_BACKOFF;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(agent = %id, %error, "could not start agent");
+                handle.update(|status| {
+                    status.state = RunState::Backoff;
+                    status.last_error = Some(error);
+                });
+            }
+        }
+        if !sleep_or_stop(&mut backoff, &mut stop).await {
+            handle.update(stopped);
+            return;
+        }
+    }
+}
+
+/// Stops pi after a stop request or a failed start, when its exit status tells nothing new.
+async fn stop_pi(pi: &PiProcess, id: &str) {
+    if let Err(error) = pi.shutdown(SHUTDOWN_GRACE).await {
+        tracing::warn!(agent = %id, %error, "could not stop pi");
+    }
+}
+
+/// Waits out the backoff and doubles it. False when a stop arrived first.
+async fn sleep_or_stop(backoff: &mut Duration, stop: &mut oneshot::Receiver<()>) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(*backoff) => {
+            *backoff = (*backoff * 2).min(MAX_BACKOFF);
+            true
+        }
+        _ = stop => false,
+    }
+}
+
+fn flatten_ready(
+    ready: Result<Result<Value, RpcError>, tokio::time::error::Elapsed>,
+) -> Result<(), String> {
+    match ready {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!("no answer within {}s", READY_TIMEOUT.as_secs())),
+    }
+}
+
+/// Adds pi's last stderr lines, which usually say why it failed.
+fn with_stderr(mut message: String, pi: &PiProcess) -> String {
+    let tail = pi.stderr_tail();
+    if !tail.is_empty() {
+        message.push_str(":\n");
+        message.push_str(&tail.join("\n"));
+    }
+    message
+}
+
+/// The conversation pi stored, oldest first. `None` when pi cannot answer.
+pub async fn history(pi: &PiProcess) -> Option<Vec<Value>> {
+    let mut data = pi.request(json!({"type": "get_messages"})).await.ok()?;
+    match data.get_mut("messages").map(Value::take) {
+        Some(Value::Array(messages)) => Some(messages),
+        _ => None,
+    }
+}
+
+/// Forwards events until pi exits (false) or a stop is requested (true).
+async fn watch(
+    inner: &Arc<Inner>,
+    handle: &Arc<Handle>,
+    pi: &Arc<PiProcess>,
+    stop: &mut oneshot::Receiver<()>,
+) -> bool {
+    let mut events = pi.subscribe();
+    loop {
+        tokio::select! {
+            _ = &mut *stop => return true,
+            event = events.recv() => match event {
+                Ok(event) if event.kind() == "agent_settled" => {
+                    let history = history(pi).await;
+                    handle.settle(history.as_deref());
+                    let agents = Supervisor { inner: Arc::clone(inner) };
+                    tokio::spawn(subagents::settled(agents, handle.id.clone(), history));
+                }
+                Ok(event) => match ToolCall::from_pi(&event.0) {
+                    Some(call) => run_tool(inner, &handle.id, pi, call),
+                    None => handle.forward(&event.0),
+                },
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::warn!(missed, "agent events lagged");
+                }
+                Err(broadcast::error::RecvError::Closed) => return false,
+            },
+            () = pi.exited() => {
+                while let Ok(event) = events.try_recv() {
+                    if event.kind() == "agent_settled" {
+                        handle.settle(None);
+                    } else if ToolCall::from_pi(&event.0).is_none() {
+                        handle.forward(&event.0);
+                    }
+                }
+                return false;
+            }
+        }
+    }
+}
+
+/// Answers one of the agent's own tool calls (see [`tools`]) without blocking its event stream.
+fn run_tool(inner: &Arc<Inner>, agent_id: &str, pi: &Arc<PiProcess>, call: ToolCall) {
+    let agents = Supervisor {
+        inner: Arc::clone(inner),
+    };
+    let (agent_id, pi) = (agent_id.to_owned(), Arc::clone(pi));
+    tokio::spawn(async move {
+        let answer = tools::run(&agents, &agent_id, &call.payload).await;
+        let mut response = serde_json::Map::new();
+        response.insert("value".into(), Value::String(answer.to_string()));
+        if let Err(error) = pi.answer_dialog(&call.request_id, response) {
+            tracing::debug!(agent = %agent_id, %error, "could not answer a tool call");
+        }
+    });
+}
+
+impl Inner {
+    /// Starts pi for the agent with its current configuration and secrets. `None` when the agent
+    /// no longer exists.
+    async fn launch(&self, id: &str) -> Result<Option<PiProcess>, String> {
+        let Some(agent) = super::get(&self.db, id).await.map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let mut env = secrets::environment(&self.db, &self.cipher, &agent.space_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let (models_json, provider_env) =
+            crate::providers::agent_config(&self.db, &self.cipher, &agent.space_id, &agent.model)
+                .await
+                .map_err(|e| e.to_string())?;
+        env.extend(provider_env);
+        let (mcp_json, connector_env) = self
+            .connectors
+            .agent_config(id)
+            .await
+            .map_err(|e| e.to_string())?;
+        env.extend(connector_env);
+        let place = subagents::place(&self.db, &agent)
+            .await
+            .map_err(|e| e.to_string())?;
+        let dir = self.agents_dir.join(id);
+        let home = dir.join("home");
+        // A sub-agent works in the directory of the agent at the top of its tree.
+        let workdir = self.agents_dir.join(&place.root_id).join("work");
+        let io = |error: std::io::Error| format!("could not prepare {}: {error}", dir.display());
+        tokio::fs::create_dir_all(&workdir).await.map_err(io)?;
+        tokio::fs::create_dir_all(&home).await.map_err(io)?;
+        // Tuttofare owns this file: it lists the space's OpenAI-compatible endpoints.
+        let pi_dir = home.join(".pi").join("agent");
+        let models_file = pi_dir.join("models.json");
+        let extensions = pi_dir.join("extensions");
+        tokio::fs::create_dir_all(&extensions).await.map_err(io)?;
+        self.write_extensions(&extensions, &agent, &place).await?;
+        match models_json {
+            Some(models) => {
+                tokio::fs::create_dir_all(&pi_dir).await.map_err(io)?;
+                let text = serde_json::to_vec_pretty(&models)
+                    .map_err(|error| format!("could not encode models.json: {error}"))?;
+                tokio::fs::write(&models_file, text).await.map_err(io)?;
+            }
+            None => remove_stale(&models_file).await,
+        }
+        // Tuttofare owns this file too: the agent's connectors, reached through Tuttofare.
+        let mcp_file = pi_dir.join("mcp.json");
+        match mcp_json {
+            Some(mcp) => {
+                let text = serde_json::to_vec_pretty(&mcp)
+                    .map_err(|error| format!("could not encode mcp.json: {error}"))?;
+                tokio::fs::write(&mcp_file, text).await.map_err(io)?;
+            }
+            None => remove_stale(&mcp_file).await,
+        }
+
+        let system = self.system_prompt(&agent).await?;
+        let mut args = vec![
+            // Resume the latest conversation in the session directory, or start one.
+            "--continue".to_owned(),
+            // The working directory is the agent's own; trust its AGENTS.md and settings.
+            "--approve".to_owned(),
+            "--model".to_owned(),
+            agent.model,
+        ];
+        // A file, so instructions that happen to look like a path are never read as one.
+        let instructions = home.join("instructions.md");
+        if system.is_empty() {
+            remove_stale(&instructions).await;
+        } else {
+            tokio::fs::write(&instructions, &system).await.map_err(io)?;
+            args.push("--append-system-prompt".to_owned());
+            args.push(instructions.display().to_string());
+        }
+
+        self.runtime
+            .spawn(SpawnOptions {
+                name: id.to_owned(),
+                workdir,
+                home,
+                session_dir: Some(dir.join("sessions")),
+                args,
+                env,
+            })
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Writes the pi extensions Tuttofare owns. Each is written only for the agents that get its
+    /// tools: `ask_user` (behind `pending_input`) and the self-management tools for agents a
+    /// person made, the sub-agent tools for agents that may have sub-agents, `message_parent` for
+    /// sub-agents (who ask their parent rather than the person), and the computer tools for trees
+    /// with a computer.
+    async fn write_extensions(
+        &self,
+        dir: &Path,
+        agent: &super::AgentRecord,
+        place: &subagents::Place,
+    ) -> Result<(), String> {
+        let top_level = !place.is_subagent();
+        let has_computer = self
+            .computers
+            .has(&place.root_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let owned = [
+            ("tuttofare-ask-user.ts", ASK_USER_EXTENSION, top_level),
+            ("tuttofare-tools.ts", tools::EXTENSION, top_level),
+            (
+                "tuttofare-subagents.ts",
+                subagents::PARENT_EXTENSION,
+                place.can_spawn() && agent.max_subagents > 0,
+            ),
+            (
+                "tuttofare-parent.ts",
+                subagents::CHILD_EXTENSION,
+                !top_level,
+            ),
+            ("tuttofare-computer.ts", computers::EXTENSION, has_computer),
+        ];
+        for (file, source, wanted) in owned {
+            let path = dir.join(file);
+            if wanted {
+                tokio::fs::write(&path, source)
+                    .await
+                    .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            } else {
+                remove_stale(&path).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// The agent's instructions, and for a sub-agent what it is and what for.
+    async fn system_prompt(&self, agent: &super::AgentRecord) -> Result<String, String> {
+        let mut system = agent.instructions.clone();
+        if let Some(subtask) = &agent.subtask
+            && let Some(parent) = super::get(&self.db, &subtask.parent_id)
+                .await
+                .map_err(|e| e.to_string())?
+        {
+            if !system.is_empty() {
+                system.push_str("\n\n");
+            }
+            system.push_str(&subagents::instructions(&parent, &subtask.task));
+        }
+        Ok(system)
+    }
+}
+
+/// Sends to an agent's subscribers. With none there is nobody to tell, so that is not an error.
+fn publish<T>(sender: &broadcast::Sender<T>, value: T) {
+    if sender.send(value).is_err() {
+        tracing::trace!("no subscribers");
+    }
+}
+
+/// Removes a file Tuttofare wrote for an earlier launch, if there is one.
+async fn remove_stale(path: &Path) {
+    if let Err(error) = tokio::fs::remove_file(path).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %error, "could not remove a stale file");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

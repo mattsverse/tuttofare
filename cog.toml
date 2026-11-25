@@ -1,0 +1,13 @@
+# Conventional commits: https://www.conventionalcommits.org. `cog verify` runs on commit-msg (lefthook.yml).
+from_latest_tag = false
+ignore_merge_commits = true
+tag_prefix = "v"
+branch_whitelist = ["main"]
+
+[commit_types]
+# The defaults (feat, fix, chore, docs, style, refactor, perf, test, build, ci, revert) plus:
+deps = { changelog_title = "Dependencies" }
+
+[changelog]
+path = "CHANGELOG.md"
+authors = []

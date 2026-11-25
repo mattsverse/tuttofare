@@ -1,0 +1,8 @@
+[tools]
+bun = "latest"
+"cargo:cargo-nextest" = "latest"
+cocogitto = "latest"
+just = "latest"
+lefthook = "latest"
+rust = { version = "latest", components = "clippy,rustfmt" }
+watchexec = "latest"

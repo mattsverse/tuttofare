@@ -1,0 +1,20 @@
+# Agent notes
+
+See README.md for layout and commands. Rules that are not obvious from the code:
+
+- Run `just api` after changing any route, request or response type, then commit the regenerated
+  `packages/api/src/generated`. Never edit generated files by hand.
+- Register routes with `OpenApiRouter::routes(routes!(handler))` and add new feature routers in
+  `apps/server/src/app.rs::api_router`. Give every `#[utoipa::path]` an `operation_id` in camelCase: it
+  becomes the client function name.
+- SQL must run on SQLite and Postgres through sqlx's `Any` driver: bind with `$1, $2, …`, timestamps are
+  `BIGINT` epoch milliseconds, ids are UUIDv7 `TEXT`, no `BOOLEAN` columns (store text or integers).
+  Every migration needs a twin in `migrations/sqlite` and `migrations/postgres` (`just new-migration`).
+- Errors are `ApiError` → RFC 9457 problem JSON with a stable `code`. The web app reads it with
+  `isProblem` / `problemMessage` from `@tuttofare/api`.
+- Clippy runs strict (`[workspace.lints]` in `Cargo.toml`: pedantic, nursery, cargo and a curated set of
+  restriction lints) with `-D warnings`. Fix the code rather than silence it; when an invariant makes a lint
+  wrong, use `#[expect(clippy::…, reason = "…")]` on the narrowest item, never `allow` without a reason.
+  Use `foo.rs` + `foo/`, not `foo/mod.rs`.
+- Commit messages follow Conventional Commits (checked by `cog verify`).
+- `just check` must pass before you call work done.

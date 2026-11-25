@@ -1,0 +1,375 @@
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use super::{CustomProvider, Row};
+use crate::agents::DesiredState;
+use crate::app::AppState;
+use crate::auth::CurrentUser;
+use crate::error::{ApiError, ApiResult, Problem};
+use crate::runtime::BUILTIN_PROVIDERS;
+use crate::time::now_millis;
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_providers))
+        .routes(routes!(list_custom_providers, create_custom_provider))
+        .routes(routes!(update_custom_provider, delete_custom_provider))
+        .routes(routes!(probe_models))
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ProviderKind {
+    Builtin,
+    Custom,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct ModelOption {
+    pub id: String,
+    pub name: String,
+    pub context_window: Option<u64>,
+    pub reasoning: bool,
+    pub images: bool,
+}
+
+/// One choice for an agent's provider.
+#[derive(Serialize, ToSchema)]
+pub(super) struct ProviderOption {
+    /// The provider part of `provider/model`.
+    pub id: String,
+    pub name: String,
+    /// The account this belongs to: one key can serve several pi providers (OpenCode Zen and Go).
+    pub group: String,
+    pub kind: ProviderKind,
+    /// Built-in: the secret that holds its key.
+    pub env_var: Option<String>,
+    /// Custom: the endpoint's id, for editing it.
+    pub custom_provider_id: Option<String>,
+    /// Whether agents can use it now: a built-in has its key, a custom one always.
+    pub connected: bool,
+    pub models: Vec<ModelOption>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct ProvidersResponse {
+    pub providers: Vec<ProviderOption>,
+    /// Set when pi's model catalog could not be loaded; built-in providers then list no models.
+    pub catalog_error: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(super) struct CreateCustomProviderRequest {
+    pub name: String,
+    /// The provider part of `provider/model`, such as `ollama`. Cannot change later.
+    pub slug: String,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+/// Changes to an endpoint. Omitted fields keep their value; an empty `api_key` removes the key.
+#[derive(Deserialize, ToSchema)]
+pub(super) struct UpdateCustomProviderRequest {
+    pub name: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub models: Option<Vec<String>>,
+}
+
+/// Where to look for models: a URL and key, or a saved endpoint's (its stored key is used when
+/// `api_key` is omitted).
+#[derive(Deserialize, ToSchema)]
+pub(super) struct ProbeModelsRequest {
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub custom_provider_id: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct ProbeModelsResponse {
+    pub models: Vec<String>,
+}
+
+/// Every provider an agent of the space can use, with its models and whether it is connected.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/providers",
+    tag = "providers",
+    operation_id = "listProviders",
+    params(("space_id" = String, Path)),
+    responses((status = OK, body = ProvidersResponse), (status = NOT_FOUND, body = Problem))
+)]
+async fn list_providers(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(space_id): Path<String>,
+) -> ApiResult<Json<ProvidersResponse>> {
+    crate::spaces::require_member(&state.db, &current, &space_id).await?;
+    let secrets = crate::secrets::list(&state.db, &space_id).await?;
+    let (catalog, catalog_error) = match state.agents.runtime().catalog().await {
+        Ok(catalog) => (catalog, None),
+        Err(error) => {
+            tracing::warn!(%error, "could not load pi's model catalog");
+            (Arc::default(), Some(error.to_string()))
+        }
+    };
+    let mut providers = Vec::new();
+    for builtin in BUILTIN_PROVIDERS {
+        let connected = secrets.iter().any(|secret| secret.name == builtin.env_var);
+        for pi_id in builtin.pi_ids {
+            providers.push(ProviderOption {
+                id: (*pi_id).to_owned(),
+                name: if builtin.pi_ids.len() > 1 {
+                    format!("{} ({pi_id})", builtin.name)
+                } else {
+                    builtin.name.to_owned()
+                },
+                group: builtin.name.to_owned(),
+                kind: ProviderKind::Builtin,
+                env_var: Some(builtin.env_var.to_owned()),
+                custom_provider_id: None,
+                connected,
+                models: catalog
+                    .iter()
+                    .filter(|model| model.provider == *pi_id)
+                    .map(|model| ModelOption {
+                        id: model.id.clone(),
+                        name: model.name.clone(),
+                        context_window: model.context_window,
+                        reasoning: model.reasoning,
+                        images: model.images,
+                    })
+                    .collect(),
+            });
+        }
+    }
+    for row in super::rows(&state.db, &space_id).await? {
+        let custom = row.view();
+        providers.push(ProviderOption {
+            id: custom.slug,
+            group: custom.name.clone(),
+            name: custom.name,
+            kind: ProviderKind::Custom,
+            env_var: None,
+            custom_provider_id: Some(custom.id),
+            connected: true,
+            models: custom
+                .models
+                .into_iter()
+                .map(|id| ModelOption {
+                    name: id.clone(),
+                    id,
+                    context_window: None,
+                    reasoning: false,
+                    images: false,
+                })
+                .collect(),
+        });
+    }
+    Ok(Json(ProvidersResponse {
+        providers,
+        catalog_error,
+    }))
+}
+
+/// The space's OpenAI-compatible endpoints.
+#[utoipa::path(
+    get,
+    path = "/api/v1/spaces/{space_id}/custom-providers",
+    tag = "providers",
+    operation_id = "listCustomProviders",
+    params(("space_id" = String, Path)),
+    responses((status = OK, body = Vec<CustomProvider>), (status = NOT_FOUND, body = Problem))
+)]
+async fn list_custom_providers(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(space_id): Path<String>,
+) -> ApiResult<Json<Vec<CustomProvider>>> {
+    crate::spaces::require_member(&state.db, &current, &space_id).await?;
+    let rows = super::rows(&state.db, &space_id).await?;
+    Ok(Json(rows.iter().map(Row::view).collect()))
+}
+
+/// Adds an OpenAI-compatible endpoint to the space. Owners only.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/custom-providers",
+    tag = "providers",
+    operation_id = "createCustomProvider",
+    params(("space_id" = String, Path)),
+    request_body = CreateCustomProviderRequest,
+    responses(
+        (status = CREATED, body = CustomProvider),
+        (status = BAD_REQUEST, body = Problem),
+        (status = FORBIDDEN, body = Problem),
+        (status = NOT_FOUND, body = Problem),
+        (status = CONFLICT, body = Problem, description = "The id is taken"),
+    )
+)]
+async fn create_custom_provider(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(space_id): Path<String>,
+    Json(body): Json<CreateCustomProviderRequest>,
+) -> ApiResult<(StatusCode, Json<CustomProvider>)> {
+    crate::spaces::require_owner(&state.db, &current, &space_id).await?;
+    let id = uuid::Uuid::now_v7().to_string();
+    let now = now_millis();
+    let api_key = body
+        .api_key
+        .filter(|key| !key.is_empty())
+        .map(|key| state.cipher.encrypt(&super::key_aad(&space_id, &id), &key));
+    let row = Row {
+        slug: super::validate_slug(&body.slug)?,
+        name: super::validate_name(&body.name)?,
+        base_url: super::validate_base_url(&body.base_url)?,
+        models: serde_json::Value::from(super::validate_models(&body.models)?).to_string(),
+        api_key_ciphertext: api_key,
+        id,
+        space_id,
+        created_at: now,
+        updated_at: now,
+    };
+    super::save(&state.db, &row, true).await?;
+    Ok((StatusCode::CREATED, Json(row.view())))
+}
+
+/// Changes an endpoint. Running agents that use it restart to pick up the change. Owners only.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/custom-providers/{id}",
+    tag = "providers",
+    operation_id = "updateCustomProvider",
+    params(("id" = String, Path, description = "Custom provider id")),
+    request_body = UpdateCustomProviderRequest,
+    responses(
+        (status = OK, body = CustomProvider),
+        (status = BAD_REQUEST, body = Problem),
+        (status = FORBIDDEN, body = Problem),
+        (status = NOT_FOUND, body = Problem),
+    )
+)]
+async fn update_custom_provider(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateCustomProviderRequest>,
+) -> ApiResult<Json<CustomProvider>> {
+    let mut row = super::get_managed(&state.db, &current, &id).await?;
+    if let Some(name) = body.name {
+        row.name = super::validate_name(&name)?;
+    }
+    if let Some(base_url) = body.base_url {
+        row.base_url = super::validate_base_url(&base_url)?;
+    }
+    if let Some(models) = body.models {
+        row.models = serde_json::Value::from(super::validate_models(&models)?).to_string();
+    }
+    if let Some(key) = body.api_key {
+        row.api_key_ciphertext = (!key.is_empty()).then(|| {
+            state
+                .cipher
+                .encrypt(&super::key_aad(&row.space_id, &row.id), &key)
+        });
+    }
+    row.updated_at = now_millis();
+    super::save(&state.db, &row, false).await?;
+    for agent_id in super::agents_using(&state.db, &row.space_id, &row.slug).await? {
+        let running = crate::agents::get(&state.db, &agent_id)
+            .await?
+            .is_some_and(|agent| agent.desired_state == DesiredState::Running);
+        if running {
+            state.agents.restart(&agent_id).await;
+        }
+    }
+    Ok(Json(row.view()))
+}
+
+/// Deletes an endpoint that no agent uses. Owners only.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/custom-providers/{id}",
+    tag = "providers",
+    operation_id = "deleteCustomProvider",
+    params(("id" = String, Path, description = "Custom provider id")),
+    responses(
+        (status = NO_CONTENT),
+        (status = FORBIDDEN, body = Problem),
+        (status = NOT_FOUND, body = Problem),
+        (status = CONFLICT, body = Problem, description = "Agents still use it"),
+    )
+)]
+async fn delete_custom_provider(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let row = super::get_managed(&state.db, &current, &id).await?;
+    let users = super::agents_using(&state.db, &row.space_id, &row.slug).await?;
+    if !users.is_empty() {
+        return Err(ApiError::Conflict(
+            "provider_in_use",
+            format!(
+                "{} agent(s) use {}. Switch them to another model first.",
+                users.len(),
+                row.name
+            ),
+        ));
+    }
+    super::delete(&state.db, &row.id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Asks an OpenAI-compatible endpoint which models it serves (`GET {base_url}/models`). Owners
+/// of the space only.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/custom-providers/probe",
+    tag = "providers",
+    operation_id = "probeModels",
+    params(("space_id" = String, Path)),
+    request_body = ProbeModelsRequest,
+    responses(
+        (status = OK, body = ProbeModelsResponse),
+        (status = BAD_REQUEST, body = Problem, description = "The endpoint could not be reached or did not list models"),
+        (status = FORBIDDEN, body = Problem),
+        (status = NOT_FOUND, body = Problem),
+    )
+)]
+async fn probe_models(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(space_id): Path<String>,
+    Json(body): Json<ProbeModelsRequest>,
+) -> ApiResult<Json<ProbeModelsResponse>> {
+    crate::spaces::require_owner(&state.db, &current, &space_id).await?;
+    let saved = match &body.custom_provider_id {
+        Some(id) => Some(super::get_in_space(&state.db, &space_id, id).await?),
+        None => None,
+    };
+    let base_url = match (&body.base_url, &saved) {
+        (Some(url), _) => super::validate_base_url(url)?,
+        (None, Some(row)) => row.base_url.clone(),
+        // An empty URL is invalid: this returns its error.
+        (None, None) => super::validate_base_url("")?,
+    };
+    let api_key = body
+        .api_key
+        .clone()
+        .filter(|key| !key.is_empty())
+        .or_else(|| saved.as_ref().and_then(|row| row.api_key(&state.cipher)));
+    super::probe(&base_url, api_key.as_deref())
+        .await
+        .map(|models| Json(ProbeModelsResponse { models }))
+        .map_err(|message| ApiError::BadRequest("probe_failed", message))
+}
