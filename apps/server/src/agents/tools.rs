@@ -1,0 +1,662 @@
+//! Tools an agent uses to manage itself (its description, its avatar, its schedules and watches),
+//! to use its computer and to message the other agents of its space.
+//!
+//! The pi extension in `tools.ts` reaches them over pi's dialog protocol, so it needs no network
+//! access or credentials: each call opens an `editor` dialog titled [`CALL_TITLE`] whose `prefill`
+//! is `{"tool": …, "params": {…}}`. The supervisor answers that dialog itself instead of showing it
+//! to a person, with `{"ok": true, "result": …}` or `{"ok": false, "error": "…"}` as the value.
+//! A call can only reach the agent whose process sent it.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::subagents::{self, Place, SpawnParams};
+use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, Supervisor};
+use crate::computers::Computers;
+use crate::db::Db;
+use crate::error::{ApiError, ApiResult};
+use crate::triggers::{
+    self, CreateTriggerRequest, Delivery, Scheduler, Trigger, TriggerKind, UpdateTriggerRequest,
+    Watch, WatchSource,
+};
+
+/// The pi extension that registers the tools. Written to the agent's extensions on every start.
+pub const EXTENSION: &str = include_str!("tools.ts");
+/// The dialog title that marks a tool call. `tools.ts` uses the same string.
+pub const CALL_TITLE: &str = "tuttofare:tool";
+
+/// A tool call the agent's pi made: the dialog's id and its JSON payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub request_id: String,
+    pub payload: String,
+}
+
+impl ToolCall {
+    /// Reads a pi `extension_ui_request` that is a tool call rather than a question.
+    #[must_use]
+    pub fn from_pi(event: &Value) -> Option<Self> {
+        if event["type"] != "extension_ui_request"
+            || event["method"] != "editor"
+            || event["title"] != CALL_TITLE
+        {
+            return None;
+        }
+        Some(Self {
+            request_id: event["id"].as_str()?.to_owned(),
+            payload: event["prefill"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "tool", content = "params", rename_all = "snake_case")]
+enum Call {
+    GetProfile {},
+    SetDescription {
+        description: String,
+    },
+    SetAvatar {
+        style: Option<AvatarStyle>,
+        seed: Option<String>,
+    },
+    ListTriggers {},
+    CreateSchedule {
+        name: String,
+        message: String,
+        schedule: String,
+        timezone: Option<String>,
+        enabled: Option<bool>,
+    },
+    UpdateSchedule {
+        id: String,
+        #[serde(flatten)]
+        changes: UpdateTriggerRequest,
+    },
+    DeleteSchedule {
+        id: String,
+    },
+    CreateWatch {
+        name: String,
+        message: String,
+        #[serde(flatten)]
+        watch: WatchParams,
+        enabled: Option<bool>,
+    },
+    UpdateWatch {
+        id: String,
+        name: Option<String>,
+        message: Option<String>,
+        #[serde(flatten)]
+        watch: WatchParams,
+        enabled: Option<bool>,
+    },
+    DeleteWatch {
+        id: String,
+    },
+    ComputerRun {
+        command: String,
+        timeout_seconds: Option<u64>,
+    },
+    ComputerReadFile {
+        path: String,
+    },
+    ComputerWriteFile {
+        path: String,
+        content: String,
+    },
+    ComputerSleep {},
+    ListAgents {},
+    SendMessage {
+        to: String,
+        message: String,
+    },
+    SpawnSubagent(SpawnParams),
+    ListSubagents {},
+    MessageSubagent {
+        id: String,
+        message: String,
+        urgent: Option<bool>,
+    },
+    StopSubagent {
+        id: String,
+    },
+    MessageParent {
+        message: String,
+    },
+}
+
+/// Who may use a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Audience {
+    /// Agents a person made: managing themselves and messaging other agents.
+    TopLevel,
+    /// Every agent (the computer tools; the agent reaches its tree's computer).
+    Everyone,
+    /// Agents that may have sub-agents.
+    Parents,
+    /// Sub-agents.
+    Subagents,
+}
+
+impl Call {
+    const fn audience(&self) -> Audience {
+        match self {
+            Self::ComputerRun { .. }
+            | Self::ComputerReadFile { .. }
+            | Self::ComputerWriteFile { .. }
+            | Self::ComputerSleep {} => Audience::Everyone,
+            Self::SpawnSubagent(_)
+            | Self::ListSubagents {}
+            | Self::MessageSubagent { .. }
+            | Self::StopSubagent { .. } => Audience::Parents,
+            Self::MessageParent { .. } => Audience::Subagents,
+            _ => Audience::TopLevel,
+        }
+    }
+}
+
+/// The longest message an agent may send another, in bytes.
+const MAX_MESSAGE: usize = 64 * 1024;
+/// How long a message waits for its recipient to finish starting.
+const MESSAGE_WAIT: Duration = Duration::from_secs(10);
+
+/// A watch as the agent describes it. Omitted fields keep their value on an update. The agent names
+/// a connector by the slug in its tools' names (`mcp__<slug>__…`), not by id.
+#[derive(Deserialize)]
+struct WatchParams {
+    source: Option<WatchSource>,
+    target: Option<String>,
+    connector: Option<String>,
+    arguments: Option<Value>,
+    interval_minutes: Option<i64>,
+    fields: Option<Vec<String>>,
+}
+
+impl WatchParams {
+    const fn is_empty(&self) -> bool {
+        self.source.is_none()
+            && self.target.is_none()
+            && self.connector.is_none()
+            && self.arguments.is_none()
+            && self.interval_minutes.is_none()
+            && self.fields.is_none()
+    }
+}
+
+/// The watch `params` describe on top of `base`. An agent may only watch its own computer and the
+/// connectors it uses.
+async fn watch_from(
+    db: &Db,
+    computers: &Computers,
+    agent_id: &str,
+    base: Option<&Watch>,
+    params: WatchParams,
+) -> ApiResult<Watch> {
+    let missing =
+        |what: &str| ApiError::BadRequest("invalid_watch", format!("Give the watch's {what}."));
+    let source = params
+        .source
+        .or_else(|| base.map(|w| w.source))
+        .ok_or_else(|| missing("source"))?;
+    // Another source's target, connector or arguments mean nothing for this one.
+    let base = base.filter(|w| w.source == source);
+    let connector_id = match params.connector {
+        Some(slug) => Some(
+            crate::connectors::agent_connector_id(db, agent_id, slug.trim())
+                .await?
+                .ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "invalid_watch",
+                        format!(
+                            "You do not use a connector named `{slug}`. Name one from your tools, \
+                             as in mcp__<connector>__<tool>."
+                        ),
+                    )
+                })?,
+        ),
+        None => base.and_then(|w| w.connector_id.clone()),
+    };
+    if source == WatchSource::Tool {
+        let usable = match &connector_id {
+            Some(id) => crate::connectors::agent_uses(db, agent_id, id).await?,
+            None => false,
+        };
+        if !usable {
+            return Err(missing("connector, one of those you use"));
+        }
+    }
+    let watch = Watch {
+        source,
+        target: params
+            .target
+            .or_else(|| base.map(|w| w.target.clone()))
+            .ok_or_else(|| missing("target"))?,
+        connector_id,
+        arguments: params
+            .arguments
+            .or_else(|| base.and_then(|w| w.arguments.clone())),
+        interval_minutes: params
+            .interval_minutes
+            .or_else(|| base.map(|w| w.interval_minutes))
+            .unwrap_or(triggers::watch::DEFAULT_INTERVAL_MINUTES),
+        fields: params
+            .fields
+            .or_else(|| base.map(|w| w.fields.clone()))
+            .unwrap_or_default(),
+    };
+    triggers::watch::check_computer(computers, agent_id, &watch).await?;
+    Ok(watch)
+}
+
+/// Runs a tool call for `agent_id` and returns the dialog answer.
+pub async fn run(agents: &Supervisor, agent_id: &str, payload: &str) -> Value {
+    let outcome = match serde_json::from_str::<Call>(payload) {
+        Ok(call) => dispatch(agents, agent_id, call).await,
+        Err(error) => Err(ApiError::BadRequest(
+            "invalid_tool_call",
+            format!("Tuttofare could not read the tool call: {error}"),
+        )),
+    };
+    match outcome {
+        Ok(result) => json!({"ok": true, "result": result}),
+        Err(ApiError::Internal(error)) => {
+            tracing::warn!(agent = %agent_id, %error, "agent tool failed");
+            json!({"ok": false, "error": "Tuttofare failed to do that. Try again later."})
+        }
+        Err(ApiError::NotFound) => json!({"ok": false, "error": "There is no such trigger."}),
+        Err(
+            ApiError::BadRequest(_, detail)
+            | ApiError::Conflict(_, detail)
+            | ApiError::Unavailable(_, detail),
+        ) => json!({"ok": false, "error": detail}),
+        Err(error) => json!({"ok": false, "error": error.to_string()}),
+    }
+}
+
+/// Refuses a tool the agent was not given, in case its pi calls one anyway.
+fn check_audience(call: &Call, place: &Place) -> ApiResult<()> {
+    let allowed = match call.audience() {
+        Audience::Everyone => true,
+        Audience::TopLevel => !place.is_subagent(),
+        Audience::Parents => place.can_spawn(),
+        Audience::Subagents => place.is_subagent(),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest(
+            "tool_not_available",
+            "You do not have that tool.".into(),
+        ))
+    }
+}
+
+async fn dispatch(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<Value> {
+    let (db, scheduler, computers) = (agents.db(), agents.scheduler(), agents.computers());
+    let agent = super::get(db, agent_id)
+        .await?
+        .ok_or_else(|| ApiError::internal("the agent no longer exists"))?;
+    let place = subagents::place(db, &agent).await?;
+    check_audience(&call, &place)?;
+    // A sub-agent uses the computer of the agent at the top of its tree.
+    let computer_id = place.root_id.as_str();
+    let profile = |description: &str, avatar: &Avatar| {
+        json!({
+            "name": agent.name,
+            "description": description,
+            "avatar": avatar,
+            "avatar_styles": AvatarStyle::ALL,
+        })
+    };
+    match call {
+        Call::GetProfile {} => Ok(profile(&agent.description, &agent.avatar)),
+        Call::SetDescription { description } => {
+            let description = super::validate_description(&description)?;
+            super::update_profile(db, agent_id, &description, &agent.avatar).await?;
+            Ok(profile(&description, &agent.avatar))
+        }
+        Call::SetAvatar { style, seed } => {
+            let avatar = super::validate_avatar(&Avatar {
+                style: style.unwrap_or(agent.avatar.style),
+                seed: seed.unwrap_or_else(|| agent.avatar.seed.clone()),
+            })?;
+            super::update_profile(db, agent_id, &agent.description, &avatar).await?;
+            Ok(profile(&agent.description, &avatar))
+        }
+        Call::ListTriggers {} => Ok(json!(triggers::list_for_agent(db, agent_id).await?)),
+        Call::CreateSchedule {
+            name,
+            message,
+            schedule,
+            timezone,
+            enabled,
+        } => {
+            let request = CreateTriggerRequest {
+                name,
+                kind: TriggerKind::Schedule,
+                message,
+                schedule: Some(schedule),
+                timezone,
+                watch: None,
+                enabled: enabled.unwrap_or(true),
+            };
+            let (trigger, _) = triggers::create(db, agent_id, request).await?;
+            scheduler.poke();
+            Ok(json!(trigger))
+        }
+        Call::UpdateSchedule { id, changes } => {
+            let mut trigger = own_trigger(db, agent_id, &id, TriggerKind::Schedule).await?;
+            triggers::change(db, &mut trigger, changes).await?;
+            scheduler.poke();
+            Ok(json!(trigger))
+        }
+        Call::DeleteSchedule { id } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Schedule).await?;
+            triggers::delete(db, &trigger.id).await?;
+            scheduler.poke();
+            Ok(json!({"deleted": trigger.id}))
+        }
+        call @ (Call::CreateWatch { .. } | Call::UpdateWatch { .. } | Call::DeleteWatch { .. }) => {
+            dispatch_watch(db, scheduler, computers, agent_id, call).await
+        }
+        call @ (Call::ComputerRun { .. }
+        | Call::ComputerReadFile { .. }
+        | Call::ComputerWriteFile { .. }
+        | Call::ComputerSleep {}) => dispatch_computer(computers, computer_id, call).await,
+        Call::ListAgents {} => {
+            let others = super::list(db, &agent.space_id).await?;
+            Ok(json!(
+                others
+                    .iter()
+                    .filter(|other| other.id != agent.id)
+                    .map(|other| json!({
+                        "id": other.id,
+                        "name": other.name,
+                        "description": other.description,
+                        "running": other.desired_state == DesiredState::Running,
+                    }))
+                    .collect::<Vec<_>>()
+            ))
+        }
+        Call::SendMessage { to, message } => send_message(agents, &agent, &to, &message).await,
+        call @ (Call::SpawnSubagent(_)
+        | Call::ListSubagents {}
+        | Call::MessageSubagent { .. }
+        | Call::StopSubagent { .. }
+        | Call::MessageParent { .. }) => dispatch_subagent(agents, &agent, &place, call).await,
+    }
+}
+
+/// The computer tools, on the computer `computer_id` owns.
+async fn dispatch_computer(
+    computers: &Computers,
+    computer_id: &str,
+    call: Call,
+) -> ApiResult<Value> {
+    match call {
+        Call::ComputerRun {
+            command,
+            timeout_seconds,
+        } => Ok(json!(
+            computers
+                .run(computer_id, &command, timeout_seconds)
+                .await?
+        )),
+        Call::ComputerReadFile { path } => {
+            Ok(json!(computers.read_file(computer_id, &path).await?))
+        }
+        Call::ComputerWriteFile { path, content } => {
+            let written = computers.write_file(computer_id, &path, &content).await?;
+            Ok(json!({"path": path, "bytes_written": written}))
+        }
+        Call::ComputerSleep {} => {
+            let computer = computers.sleep(computer_id).await?;
+            Ok(json!({"state": computer.state}))
+        }
+        _ => Err(ApiError::internal("not a computer tool")),
+    }
+}
+
+/// The tools between an agent and its sub-agents.
+async fn dispatch_subagent(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    place: &Place,
+    call: Call,
+) -> ApiResult<Value> {
+    match call {
+        Call::SpawnSubagent(params) => subagents::spawn(agents, agent, place, params).await,
+        Call::ListSubagents {} => subagents::list(agents, agent).await,
+        Call::MessageSubagent {
+            id,
+            message,
+            urgent,
+        } => subagents::message_child(agents, agent, &id, &message, urgent.unwrap_or(false)).await,
+        Call::StopSubagent { id } => subagents::stop_child(agents, agent, &id).await,
+        Call::MessageParent { message } => subagents::message_parent(agents, agent, &message).await,
+        _ => Err(ApiError::internal("not a sub-agent tool")),
+    }
+}
+
+/// Delivers `message` from `sender` to another agent of its space, named by id or name. Agents
+/// of other spaces are not found.
+async fn send_message(
+    agents: &Supervisor,
+    sender: &AgentRecord,
+    to: &str,
+    message: &str,
+) -> ApiResult<Value> {
+    let refuse = |detail: String| ApiError::BadRequest("invalid_message", detail);
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(refuse("Write a message first.".into()));
+    }
+    if message.len() > MAX_MESSAGE {
+        return Err(refuse("Keep the message under 64 KiB.".into()));
+    }
+    let to = to.trim();
+    let others = super::list(agents.db(), &sender.space_id).await?;
+    let by_id: Vec<&AgentRecord> = others.iter().filter(|other| other.id == to).collect();
+    let matches = if by_id.is_empty() {
+        others
+            .iter()
+            .filter(|other| other.name.to_lowercase() == to.to_lowercase())
+            .collect()
+    } else {
+        by_id
+    };
+    let recipient = match matches.as_slice() {
+        [] => {
+            return Err(refuse(format!(
+                "There is no agent named `{to}`. Call list_agents to see who you can message."
+            )));
+        }
+        [one] => *one,
+        several => {
+            let ids: Vec<&str> = several.iter().map(|other| other.id.as_str()).collect();
+            return Err(refuse(format!(
+                "Several agents are named `{to}`. Give one of their ids: {}.",
+                ids.join(", ")
+            )));
+        }
+    };
+    if recipient.id == sender.id {
+        return Err(refuse("That is you. Message another agent.".into()));
+    }
+    let text = format!(
+        "[message from agent \"{}\" ({}). To reply, call send_message with to: \"{}\".]\n{message}",
+        sender.name, sender.id, sender.id
+    );
+    let delivery = triggers::deliver(agents.db(), agents, &recipient.id, &text, MESSAGE_WAIT).await;
+    let outcome = match delivery {
+        Delivery::Delivered => "delivered",
+        Delivery::Queued => "queued: they will read it after their current work",
+        Delivery::AgentStopped => {
+            return Err(refuse(format!(
+                "{} is stopped. Only the person can start it.",
+                recipient.name
+            )));
+        }
+        Delivery::NotReady => {
+            return Err(ApiError::Unavailable(
+                "agent_not_ready",
+                format!(
+                    "{} is not ready yet. Try again in a minute.",
+                    recipient.name
+                ),
+            ));
+        }
+        Delivery::Failed(error) => return Err(ApiError::internal(error)),
+    };
+    Ok(json!({"to": recipient.id, "name": recipient.name, "outcome": outcome}))
+}
+
+/// The watch tools. Called only with [`Call::CreateWatch`], [`Call::UpdateWatch`] and
+/// [`Call::DeleteWatch`].
+async fn dispatch_watch(
+    db: &Db,
+    scheduler: &Scheduler,
+    computers: &Computers,
+    agent_id: &str,
+    call: Call,
+) -> ApiResult<Value> {
+    match call {
+        Call::CreateWatch {
+            name,
+            message,
+            watch,
+            enabled,
+        } => {
+            let watch = watch_from(db, computers, agent_id, None, watch).await?;
+            let request = CreateTriggerRequest {
+                name,
+                kind: TriggerKind::Watch,
+                message,
+                schedule: None,
+                timezone: None,
+                watch: Some(watch),
+                enabled: enabled.unwrap_or(true),
+            };
+            let (trigger, _) = triggers::create(db, agent_id, request).await?;
+            scheduler.poke();
+            Ok(json!(trigger))
+        }
+        Call::UpdateWatch {
+            id,
+            name,
+            message,
+            watch,
+            enabled,
+        } => {
+            let mut trigger = own_trigger(db, agent_id, &id, TriggerKind::Watch).await?;
+            let watch = if watch.is_empty() {
+                None
+            } else {
+                Some(watch_from(db, computers, agent_id, trigger.watch.as_ref(), watch).await?)
+            };
+            let changes = UpdateTriggerRequest {
+                name,
+                message,
+                schedule: None,
+                timezone: None,
+                watch,
+                enabled,
+            };
+            triggers::change(db, &mut trigger, changes).await?;
+            scheduler.poke();
+            Ok(json!(trigger))
+        }
+        Call::DeleteWatch { id } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Watch).await?;
+            triggers::delete(db, &trigger.id).await?;
+            scheduler.poke();
+            Ok(json!({"deleted": trigger.id}))
+        }
+        _ => Err(ApiError::internal("not a watch tool")),
+    }
+}
+
+/// The agent's own trigger of `kind`. Webhooks belong to the person: their URLs are wired into
+/// other services, so the agent may list them but not change them.
+async fn own_trigger(db: &Db, agent_id: &str, id: &str, kind: TriggerKind) -> ApiResult<Trigger> {
+    let trigger = triggers::get(db, id)
+        .await?
+        .filter(|trigger| trigger.agent_id == agent_id)
+        .ok_or(ApiError::NotFound)?;
+    let refusal = match (trigger.kind, kind) {
+        (actual, wanted) if actual == wanted => return Ok(trigger),
+        (TriggerKind::Webhook, _) => {
+            "That trigger is a webhook. Only the person can change webhooks."
+        }
+        (TriggerKind::Watch, _) => "That trigger is a watch: use update_watch or delete_watch.",
+        (TriggerKind::Schedule, _) => {
+            "That trigger is a schedule: use update_schedule or delete_schedule."
+        }
+    };
+    Err(ApiError::BadRequest("wrong_trigger_kind", refusal.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extension_matches_the_server() {
+        assert!(EXTENSION.contains(&format!("const CALL_TITLE = '{CALL_TITLE}'")));
+        assert!(
+            crate::computers::EXTENSION.contains(&format!("const CALL_TITLE = '{CALL_TITLE}'")),
+            "computer.ts uses the same title"
+        );
+        for style in AvatarStyle::ALL {
+            assert!(
+                EXTENSION.contains(&format!("'{}'", style.as_str())),
+                "tools.ts lacks {style:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn recognizes_tool_calls() {
+        let call = json!({
+            "type": "extension_ui_request",
+            "id": "ui-7",
+            "method": "editor",
+            "title": CALL_TITLE,
+            "prefill": "{\"tool\":\"get_profile\",\"params\":{}}",
+        });
+        assert_eq!(
+            ToolCall::from_pi(&call),
+            Some(ToolCall {
+                request_id: "ui-7".into(),
+                payload: "{\"tool\":\"get_profile\",\"params\":{}}".into(),
+            })
+        );
+        let question = json!({"type": "extension_ui_request", "id": "ui-8", "method": "editor", "title": "Edit the plan"});
+        assert_eq!(ToolCall::from_pi(&question), None);
+    }
+
+    #[test]
+    fn parses_calls() {
+        let call: Call = serde_json::from_value(json!({
+            "tool": "update_schedule",
+            "params": {"id": "t1", "enabled": false, "schedule": "0 8 * * Mon"},
+        }))
+        .unwrap();
+        let Call::UpdateSchedule { id, changes } = call else {
+            panic!("wrong call")
+        };
+        assert_eq!(id, "t1");
+        assert_eq!(changes.enabled, Some(false));
+        assert_eq!(changes.schedule.as_deref(), Some("0 8 * * Mon"));
+        assert!(changes.name.is_none());
+        assert!(
+            serde_json::from_value::<Call>(
+                json!({"tool": "set_avatar", "params": {"style": "comic"}})
+            )
+            .is_err()
+        );
+    }
+}

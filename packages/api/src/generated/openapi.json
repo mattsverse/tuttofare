@@ -1,0 +1,6160 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Tuttofare API",
+    "description": "",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/agents/{id}": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "One agent.",
+        "operationId": "getAgent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Stops an agent and deletes it with its files, conversation history, computer and sub-agents.",
+        "operationId": "deleteAgent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Changes an agent's name, description, avatar, model or instructions.",
+        "operationId": "updateAgent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/abort": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Aborts the agent's current work. Queued messages still run.",
+        "operationId": "abortAgent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer": {
+      "get": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "The agent's computer, if it has one.",
+        "operationId": "getComputer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Gives the agent a Linux computer. It starts asleep and wakes when first used. A running agent\nrestarts to get its computer tools.",
+        "operationId": "createComputer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateComputerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Computer"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent already has a computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider is not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Deletes the computer with everything on it. A running agent restarts without its computer\ntools.",
+        "operationId": "deleteComputer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider could not remove the box",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Changes the computer's settings.",
+        "operationId": "updateComputer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateComputerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Computer"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent has no computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/desktop": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "A fresh URL of the computer's screen in its provider's own viewer, for computers whose `screen`\nis `embed` (boat.dev). Wakes the computer. The viewer does not keep it awake: wake it again\nwhile the viewer is open.",
+        "operationId": "openComputerDesktop",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerDesktop"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, or one shown over VNC",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/screen": {
+      "get": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "The computer's screen as a WebSocket carrying VNC (RFB 3.8) in binary messages, for a viewer\nsuch as noVNC. Wakes the computer, which stays awake while the screen is open. Whoever holds\nthe socket sees the screen and can use its keyboard and mouse; a viewer decides whether to send\ninput. Answers 409 `no_screen` before upgrading when the image has no desktop.",
+        "operationId": "computerScreen",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "The WebSocket"
+          },
+          "403": {
+            "description": "Opened from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, or one without a screen",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/sleep": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Puts the computer to sleep. Its files are kept; running programs stop.",
+        "operationId": "sleepComputer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Computer"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent has no computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/wake": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Wakes the computer, creating the box on first use. It goes back to sleep after\n`auto_sleep_minutes` without use.",
+        "operationId": "wakeComputer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Computer"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent has no computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/connectors": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "The connectors an agent uses.",
+        "operationId": "getAgentConnectors",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentConnectors"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Chooses the connectors an agent uses. A running agent restarts when they change.",
+        "operationId": "setAgentConnectors",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentConnectors"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentConnectors"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A connector does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/events": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The agent's conversation as an [AG-UI](https://docs.ag-ui.com) event stream: one JSON event\nper server-sent `data` line. It opens with a `MESSAGES_SNAPSHOT` (when the agent is running) and\nthe run in progress or the questions waiting for an answer, then follows the agent live. Runs\ntake the `run_id` of the send that started them; questions end a run with an `interrupt`\noutcome whose items carry the `InputRequest` in `metadata[\"tuttofare:inputRequest\"]`. Each run\nends with a fresh snapshot of the conversation as pi stored it.",
+        "operationId": "streamAgentEvents",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AG-UI events",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/input/{request_id}": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Answers a question the agent asked (`status.pending_input`). The agent continues at once.",
+        "operationId": "answerInput",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "description": "The question's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerInputRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "description": "The answer does not fit the question",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent is no longer waiting for this answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/messages": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The agent's conversation. Needs a running agent.",
+        "operationId": "listMessages",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagesResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Sends a message to the agent. While it is busy the message is queued as a follow-up. The\nreply arrives on the event stream.",
+        "operationId": "sendMessage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendMessageResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty message, or pi refused it (for example: no API key for the model)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agent is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/start": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Starts an agent and keeps it running, also across server restarts.",
+        "operationId": "startAgent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/stop": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Stops an agent and its sub-agents. It stays stopped until started again.",
+        "operationId": "stopAgent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/subagents": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The agent's sub-agents, oldest first.",
+        "operationId": "listSubagents",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Agent"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Deletes the agent's sub-agents that are not working, with their conversations.",
+        "operationId": "clearSubagents",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearSubagentsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/triggers": {
+      "get": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "An agent's triggers.",
+        "operationId": "listTriggers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Trigger"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "Adds a schedule, a webhook or a watch to an agent.",
+        "operationId": "createTrigger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerWithUrl"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Signs in with email and password.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong email or password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Ends the current session.",
+        "operationId": "logout",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The signed-in user.",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/sessions": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The signed-in user's active sessions.",
+        "operationId": "listSessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionInfo"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/sessions/{id}": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Signs out one of the user's sessions.",
+        "operationId": "revokeSession",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/setup": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Whether first-run setup is still needed.",
+        "operationId": "getSetupStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Creates the first admin account and signs it in.",
+        "operationId": "completeSetup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Setup is done or the token is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/sign-up": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Creates an account with an invite link, joins the link's space and signs in.",
+        "operationId": "signUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The email is already in use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connector-catalog": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "The connector catalog: shared definitions of MCP servers to install with a few inputs.",
+        "operationId": "listConnectorCatalog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CatalogEntry"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalog could not be fetched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/oauth/callback": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Where the authorization server sends the browser after a sign-in. Redirects to the Connectors\npage with `connected=<id>`, or with `error=<message>` (and `connector=<id>` when known).",
+        "operationId": "connectorOAuthCallback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The state Tuttofare sent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "description": "The authorization server (RFC 9207)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Why the sign-in failed",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "To the Connectors page, or to sign-in"
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/oauth/client.json": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Tuttofare's OAuth client ID metadata document. Its URL is Tuttofare's client ID at\nauthorization servers that accept such documents (Tuttofare must be on HTTPS).",
+        "operationId": "connectorOAuthClient",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/connectors/{id}": {
+      "delete": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Deletes a connector. Running agents that used it restart without it.",
+        "operationId": "deleteConnector",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Connector id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Changes a connector. Running agents that use it restart to pick up the change.",
+        "operationId": "updateConnector",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Connector id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connector"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/{id}/check": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Connects to the server as an agent would and lists its tools.",
+        "operationId": "checkConnector",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Connector id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckConnectorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The server could not be reached, refused the credentials, or needs a sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/{id}/oauth/sign-out": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Forgets the connector's OAuth tokens. Agents cannot use it until the person signs in again.",
+        "operationId": "signOutConnector",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Connector id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connector"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/{id}/oauth/start": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Starts an OAuth sign-in. Send the browser to the returned URL; it comes back to\n`/api/v1/connectors/oauth/callback`, then to the Connectors page.",
+        "operationId": "startConnectorSignIn",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Connector id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartSignInResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The connector is not OAuth, or its authorization server could not be found or refused to register Tuttofare",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/custom-providers/{id}": {
+      "delete": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Deletes an endpoint that no agent uses. Owners only.",
+        "operationId": "deleteCustomProvider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Custom provider id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Agents still use it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Changes an endpoint. Running agents that use it restart to pick up the change. Owners only.",
+        "operationId": "updateCustomProvider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Custom provider id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCustomProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomProvider"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Liveness and database check.",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/hooks/{token}": {
+      "post": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "Receives a webhook. The secret token in the path is the only credential; anyone holding the\nURL can message the agent. The body (up to 64 KiB) is appended to the trigger's message.\nAnswers 503 when the agent cannot take the message, so senders retry.",
+        "operationId": "receiveWebhook",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The webhook's secret token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Any payload",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The agent is stopped, disabled or not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/invites/accept": {
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Joins the space of an invite link as the signed-in person. To join without an account, use\n`POST /api/v1/auth/sign-up`.",
+        "operationId": "acceptInvite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/invites/preview": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "What an invite link leads to. Needs no sign-in: the token is the credential.",
+        "operationId": "previewInvite",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "description": "The token from the invite link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "The spaces the signed-in person belongs to.",
+        "operationId": "listSpaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Space"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Makes a space with the signed-in person as its owner.",
+        "operationId": "createSpace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "One of the signed-in person's spaces.",
+        "operationId": "getSpace",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Deletes a space with its connectors, secrets, providers and invites. Owners only. A space\nwith agents cannot be deleted: delete them first, so their processes and computers go too.",
+        "operationId": "deleteSpace",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The space still has agents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Renames a space. Owners only.",
+        "operationId": "updateSpace",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Space"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/agents": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The space's agents, without sub-agents.",
+        "operationId": "listAgents",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Agent"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Creates an agent in the space and, unless `start` is false, starts it.",
+        "operationId": "createAgent",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/agents/events": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "The status of every agent of the space, sub-agents included, as server-sent events:\nfirst one `status` event per agent, then one per change. Each carries an `AgentStatusEvent`. `lagged` means\nchanges were dropped, so refetch the agent list.",
+        "operationId": "streamAgentStatuses",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStatusEvent"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/computer-providers": {
+      "get": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "The providers that can run computers, whether each works for the space right now, and which\none its new computers use. boat.dev needs the space's connected key.",
+        "operationId": "listComputerProviders",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComputerProviderInfo"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/computer-providers/default": {
+      "put": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Makes a provider the one the space's new computers use. Owners only.",
+        "operationId": "setDefaultComputerProvider",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDefaultComputerProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComputerProviderInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The provider is not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/computer-providers/{kind}/key": {
+      "put": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Connects the space's account on a provider that runs computers on it (boat.dev). The key is\nchecked with the provider, stored encrypted, and never given to agents. Owners only.",
+        "operationId": "connectComputerProvider",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "The provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ComputerProviderKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectComputerProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComputerProviderInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The provider takes no key or refused it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Forgets the space's key for a provider. Its computers on it stop working until an owner\nconnects again. Owners only.",
+        "operationId": "disconnectComputerProvider",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "The provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ComputerProviderKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComputerProviderInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The provider takes no key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/connectors": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "The space's connectors.",
+        "operationId": "listConnectors",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Connector"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Adds an MCP server to the space. An OAuth connector is ready once an owner signs in; that\nsign-in serves the whole space. Owners only.",
+        "operationId": "createConnector",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connector"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The id is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/connectors/install": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Adds a connector to the space from a catalog entry and the inputs it asks for. An OAuth\nconnector is ready once an owner signs in. Owners only.",
+        "operationId": "installConnector",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallConnectorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connector"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown entry, or inputs it does not accept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The id is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalog could not be fetched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/custom-providers": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "The space's OpenAI-compatible endpoints.",
+        "operationId": "listCustomProviders",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CustomProvider"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Adds an OpenAI-compatible endpoint to the space. Owners only.",
+        "operationId": "createCustomProvider",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCustomProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomProvider"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The id is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/custom-providers/probe": {
+      "post": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Asks an OpenAI-compatible endpoint which models it serves (`GET {base_url}/models`). Owners\nof the space only.",
+        "operationId": "probeModels",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeModelsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The endpoint could not be reached or did not list models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/invites": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "The space's unused invites. Owners only.",
+        "operationId": "listSpaceInvites",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SpaceInvite"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Makes a one-time invite link to the space. Owners only.",
+        "operationId": "createSpaceInvite",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSpaceInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedSpaceInvite"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/invites/{id}": {
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Revokes an unused invite link. Owners only.",
+        "operationId": "revokeSpaceInvite",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/members": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Everyone in the space.",
+        "operationId": "listSpaceMembers",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SpaceMember"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/members/{user_id}": {
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Removes someone from the space. Owners can remove anyone; anyone can leave. The last owner\ncannot. What they made stays in the space.",
+        "operationId": "removeSpaceMember",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "They are the last owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "Changes someone's role. Owners only; the last owner cannot step down.",
+        "operationId": "updateSpaceMember",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSpaceMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "They are the last owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/providers": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Every provider an agent of the space can use, with its models and whether it is connected.",
+        "operationId": "listProviders",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvidersResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/secrets": {
+      "get": {
+        "tags": [
+          "secrets"
+        ],
+        "summary": "The space's secrets. Values are never returned. Owners only.",
+        "operationId": "listSecrets",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Secret"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/secrets/{name}": {
+      "put": {
+        "tags": [
+          "secrets"
+        ],
+        "summary": "Creates or replaces a secret of the space. Running agents see the new value after a restart.\nOwners only.",
+        "operationId": "putSecret",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Environment variable name, such as ANTHROPIC_API_KEY",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Secret"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "secrets"
+        ],
+        "summary": "Deletes a secret of the space. Owners only.",
+        "operationId": "deleteSecret",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Environment variable name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/triggers/{id}": {
+      "delete": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "Deletes a trigger. A webhook's URL stops working.",
+        "operationId": "deleteTrigger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Trigger id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "Changes a trigger.",
+        "operationId": "updateTrigger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Trigger id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTriggerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Trigger"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/triggers/{id}/run": {
+      "post": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "Sends the trigger's message now, to try it out. A watch checks now and sends its message with the\nresult, changed or not. Does not change a schedule's next run.",
+        "operationId": "runTrigger",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Trigger id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerRunResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/triggers/{id}/token": {
+      "post": {
+        "tags": [
+          "triggers"
+        ],
+        "summary": "Replaces a webhook's secret token. The old URL stops working at once.",
+        "operationId": "rotateWebhookToken",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Trigger id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerWithUrl"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a webhook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AcceptInviteRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "Agent": {
+        "type": "object",
+        "required": [
+          "id",
+          "space_id",
+          "name",
+          "description",
+          "avatar",
+          "model",
+          "instructions",
+          "desired_state",
+          "status",
+          "max_subagents",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "avatar": {
+            "$ref": "#/components/schemas/Avatar",
+            "description": "The agent can change its avatar itself."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the agent is for, in a sentence or two. The agent can change it itself."
+          },
+          "desired_state": {
+            "$ref": "#/components/schemas/DesiredState",
+            "description": "What the agent should be doing. The server restores it on start."
+          },
+          "id": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string",
+            "description": "Appended to pi's system prompt."
+          },
+          "max_subagents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many sub-agents it may have running at once. 0 turns them off."
+          },
+          "model": {
+            "type": "string",
+            "description": "`provider/model-id`, such as `anthropic/claude-sonnet-5-5`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string",
+            "description": "The space it belongs to."
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentStatus",
+            "description": "What the agent's process is doing right now."
+          },
+          "subtask": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Subtask",
+                "description": "Set when another agent started this one for a task."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AgentConnectors": {
+        "type": "object",
+        "required": [
+          "connector_ids"
+        ],
+        "properties": {
+          "connector_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AgentStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "busy",
+          "restarts",
+          "pending_input"
+        ],
+        "properties": {
+          "busy": {
+            "type": "boolean",
+            "description": "True while pi works on a prompt, from `agent_start` to `agent_settled`."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last start failed or the process exited."
+          },
+          "pending_input": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputRequest"
+            },
+            "description": "Questions the agent is waiting on, oldest first. Answer them with `answerInput`."
+          },
+          "restarts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Unplanned restarts since the agent was started.",
+            "minimum": 0
+          },
+          "settled_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the agent last finished its work (`agent_settled`), in epoch milliseconds. Not kept\nacross server restarts."
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          }
+        }
+      },
+      "AgentStatusEvent": {
+        "type": "object",
+        "description": "One agent's status, on the stream of every agent.",
+        "required": [
+          "agent_id",
+          "status"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgentStatus"
+          }
+        }
+      },
+      "AnswerInputRequest": {
+        "type": "object",
+        "description": "An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,\n`confirmed` for `confirm`, or neither to dismiss the question.",
+        "properties": {
+          "confirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The AG-UI run id the client resumes as; the agent's continued work streams under it."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AuthKind": {
+        "type": "string",
+        "enum": [
+          "none",
+          "headers",
+          "oauth"
+        ]
+      },
+      "Avatar": {
+        "type": "object",
+        "description": "An agent's picture: the same style and seed always draw the same avatar.",
+        "required": [
+          "style",
+          "seed"
+        ],
+        "properties": {
+          "seed": {
+            "type": "string",
+            "description": "Any text of 1 to 64 characters. Change it to get a different avatar in the same style."
+          },
+          "style": {
+            "$ref": "#/components/schemas/AvatarStyle"
+          }
+        }
+      },
+      "AvatarStyle": {
+        "type": "string",
+        "description": "A [DiceBear](https://www.dicebear.com) style an avatar can use. Only styles whose artwork is\nCC0 or free for commercial use are offered.",
+        "enum": [
+          "bottts-neutral",
+          "pixelbot",
+          "voxel-bot",
+          "thumbs",
+          "notionists-neutral",
+          "lorelei-neutral",
+          "glass",
+          "shapes"
+        ]
+      },
+      "CatalogEntry": {
+        "type": "object",
+        "description": "A connector anyone can install from the catalog.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "version",
+          "url",
+          "exposure",
+          "auth_kind",
+          "header_names",
+          "inputs"
+        ],
+        "properties": {
+          "auth_kind": {
+            "$ref": "#/components/schemas/AuthKind"
+          },
+          "description": {
+            "type": "string"
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/Exposure"
+          },
+          "header_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`headers`: the headers it sends."
+          },
+          "homepage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "Also the connector id it is installed with, unless the owner picks another."
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogInput"
+            },
+            "description": "What the owner fills in, in order."
+          },
+          "name": {
+            "type": "string"
+          },
+          "oauth_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`oauth`: the scopes it asks for."
+          },
+          "url": {
+            "type": "string",
+            "description": "The server URL, with `{{input}}` where inputs go."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Goes up when the entry changes.",
+            "minimum": 0
+          }
+        }
+      },
+      "CatalogInput": {
+        "type": "object",
+        "description": "One value an entry asks for when it is installed.",
+        "required": [
+          "name",
+          "title",
+          "required",
+          "options"
+        ],
+        "properties": {
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InputFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "min_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The key to send it under in `inputs`."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When set, the value must be one of these."
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CheckConnectorResponse": {
+        "type": "object",
+        "required": [
+          "tools"
+        ],
+        "properties": {
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          }
+        }
+      },
+      "ClearSubagentsResponse": {
+        "type": "object",
+        "description": "How many sub-agents were cleared.",
+        "required": [
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Computer": {
+        "type": "object",
+        "description": "An agent's computer.",
+        "required": [
+          "id",
+          "agent_id",
+          "provider",
+          "image",
+          "screen",
+          "state",
+          "auto_sleep_minutes",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "auto_sleep_minutes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minutes without use before the box goes to sleep. 0 keeps it awake."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string",
+            "description": "What the box starts from. For Docker, an image such as `ubuntu:24.04`; for boat, `ubuntu`\nor a saved snapshot."
+          },
+          "last_active_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the agent last used the box, in epoch milliseconds."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last wake or sleep failed. Cleared by the next one that works."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ComputerProviderKind"
+          },
+          "screen": {
+            "$ref": "#/components/schemas/ScreenKind",
+            "description": "How the web app shows the screen."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ComputerState"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ComputerDesktop": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The provider's viewer of the screen. It carries an access token: open it within 10\nminutes, and ask for a new one each time."
+          }
+        }
+      },
+      "ComputerProviderInfo": {
+        "type": "object",
+        "description": "Whether a provider can be used right now, for the person choosing one.",
+        "required": [
+          "kind",
+          "name",
+          "default_image",
+          "image_hint",
+          "screen",
+          "key",
+          "default",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "default": {
+            "type": "boolean",
+            "description": "True for the provider the person's new computers use."
+          },
+          "default_image": {
+            "type": "string",
+            "description": "The image new computers use when none is given."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the provider is not available, or its version when it is."
+          },
+          "image_hint": {
+            "type": "string",
+            "description": "What the image field means on this provider, for the person choosing one."
+          },
+          "key": {
+            "$ref": "#/components/schemas/KeyState"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ComputerProviderKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "screen": {
+            "$ref": "#/components/schemas/ScreenKind"
+          }
+        }
+      },
+      "ComputerProviderKind": {
+        "type": "string",
+        "description": "Which provider runs a computer.",
+        "enum": [
+          "docker",
+          "boat"
+        ]
+      },
+      "ComputerResponse": {
+        "type": "object",
+        "properties": {
+          "computer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Computer",
+                "description": "`null` when the agent has no computer."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ComputerState": {
+        "type": "string",
+        "description": "Whether the box is running. A sleeping box keeps its files and wakes on use.",
+        "enum": [
+          "asleep",
+          "awake"
+        ]
+      },
+      "ConnectComputerProviderRequest": {
+        "type": "object",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "The API key from the provider's account."
+          }
+        }
+      },
+      "Connector": {
+        "type": "object",
+        "description": "An MCP server. Header values, client secrets and tokens are never returned.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "url",
+          "description",
+          "exposure",
+          "auth_kind",
+          "header_names",
+          "has_oauth_client_secret",
+          "ready",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "auth_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt to authenticate failed."
+          },
+          "auth_kind": {
+            "$ref": "#/components/schemas/AuthKind"
+          },
+          "catalog_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The catalog entry it was installed from, if any."
+          },
+          "catalog_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version of that entry when it was installed."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "description": {
+            "type": "string",
+            "description": "What the server offers, in a sentence, for the agent."
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/Exposure"
+          },
+          "has_oauth_client_secret": {
+            "type": "boolean"
+          },
+          "header_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Headers sent with every request (values stay hidden)."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "oauth_authorized_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "OAuth: when the person last signed in."
+          },
+          "oauth_client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OAuth: a client registered by hand. Without one Tuttofare registers itself."
+          },
+          "oauth_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OAuth: scopes to ask for, space-separated. Without them the server's advertised scopes are used."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Whether agents can use it now: an OAuth connector needs a sign-in, others are always ready."
+          },
+          "slug": {
+            "type": "string",
+            "description": "The server name agents see: its tools are named `mcp__<slug>__<tool>`."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "url": {
+            "type": "string",
+            "description": "The streamable HTTP endpoint, such as `https://mcp.example.com/mcp`."
+          }
+        }
+      },
+      "CreateAgentRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "model"
+        ],
+        "properties": {
+          "avatar": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Avatar",
+                "description": "Defaults to the `bottts-neutral` style seeded with the agent's id."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "max_subagents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many sub-agents it may have running at once, 0 to 20. Defaults to 5."
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "start": {
+            "type": "boolean",
+            "description": "Start the agent right away. Defaults to true."
+          }
+        }
+      },
+      "CreateComputerRequest": {
+        "type": "object",
+        "properties": {
+          "auto_sleep_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Minutes without use before the box sleeps; 0 keeps it awake. Defaults to 15."
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the box starts from. Defaults to the provider's `default_image`."
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ComputerProviderKind",
+                "description": "Defaults to the person's default provider."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CreateConnectorRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "url",
+          "auth_kind"
+        ],
+        "properties": {
+          "auth_kind": {
+            "$ref": "#/components/schemas/AuthKind"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exposure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Exposure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "headers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/HeaderInput"
+            },
+            "description": "`headers`: what to send with every request."
+          },
+          "name": {
+            "type": "string"
+          },
+          "oauth_client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`oauth`: a client registered by hand, when the server does not let Tuttofare register."
+          },
+          "oauth_client_secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`oauth`: scopes to ask for, space-separated."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server name agents see. Derived from `name` when omitted. Cannot change later."
+          },
+          "url": {
+            "type": "string",
+            "description": "The streamable HTTP endpoint."
+          }
+        }
+      },
+      "CreateCustomProviderRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "slug",
+          "base_url"
+        ],
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string",
+            "description": "The provider part of `provider/model`, such as `ollama`. Cannot change later."
+          }
+        }
+      },
+      "CreateSpaceInviteRequest": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SpaceRole",
+                "description": "The role the person gets on joining. Defaults to member."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CreateTriggerRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TriggerKind"
+          },
+          "message": {
+            "type": "string",
+            "description": "What the agent receives. Required for schedules; for webhooks it precedes the body, for\nwatches what changed."
+          },
+          "name": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Schedules only: 5-field cron. Days of the week by name, such as `0 9 * * Mon-Fri`."
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Schedules only: IANA time zone. Defaults to UTC."
+          },
+          "watch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Watch",
+                "description": "Watches only: what to check and how often."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CreatedSpaceInvite": {
+        "type": "object",
+        "required": [
+          "invite",
+          "url"
+        ],
+        "properties": {
+          "invite": {
+            "$ref": "#/components/schemas/SpaceInvite"
+          },
+          "url": {
+            "type": "string",
+            "description": "The link to send. It contains the token and is not shown again."
+          }
+        }
+      },
+      "CustomProvider": {
+        "type": "object",
+        "description": "An OpenAI-compatible endpoint. The key is never returned.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "base_url",
+          "has_api_key",
+          "models",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "base_url": {
+            "type": "string",
+            "description": "Base URL of the OpenAI-compatible API, such as `http://localhost:11434/v1`."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "has_api_key": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Model ids agents may choose."
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string",
+            "description": "The provider part of `provider/model`, such as `ollama`."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "DesiredState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "stopped"
+        ]
+      },
+      "Exposure": {
+        "type": "string",
+        "description": "How the server's tools reach the model (pi's `exposure`).",
+        "enum": [
+          "codemode",
+          "deferred",
+          "direct"
+        ]
+      },
+      "HeaderInput": {
+        "type": "object",
+        "description": "A header to send. Without a `value`, an existing header of that name keeps its value.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "InputFormat": {
+        "type": "string",
+        "description": "What an input holds.",
+        "enum": [
+          "password",
+          "uri"
+        ]
+      },
+      "InputKind": {
+        "type": "string",
+        "description": "The kind of answer a question expects.",
+        "enum": [
+          "select",
+          "confirm",
+          "input",
+          "editor"
+        ]
+      },
+      "InputRequest": {
+        "type": "object",
+        "description": "A question pi asked through an extension dialog, waiting for a person.",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "options"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When pi gives up and answers by itself, in epoch milliseconds."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prefill": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "InstallConnectorRequest": {
+        "type": "object",
+        "description": "A connector to make from a catalog entry.",
+        "required": [
+          "catalog_id"
+        ],
+        "properties": {
+          "catalog_id": {
+            "type": "string",
+            "description": "The catalog entry's `id`."
+          },
+          "inputs": {
+            "type": "object",
+            "description": "A value per input of the entry, by name. Omitted inputs take their default."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry's name when omitted."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server name agents see. The entry's id when omitted. Cannot change later."
+          }
+        }
+      },
+      "InvitePreview": {
+        "type": "object",
+        "description": "What an invite link leads to, shown before someone accepts it.",
+        "required": [
+          "space_name",
+          "role",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "invited_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of whoever made it, if they still have an account."
+          },
+          "role": {
+            "$ref": "#/components/schemas/SpaceRole"
+          },
+          "space_name": {
+            "type": "string"
+          }
+        }
+      },
+      "KeyState": {
+        "type": "string",
+        "description": "Whether a provider needs the person's API key, and whether they connected one.",
+        "enum": [
+          "not_needed",
+          "missing",
+          "connected"
+        ]
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "delivery": {
+            "$ref": "#/components/schemas/TokenDelivery"
+          },
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "MessageDisposition": {
+        "type": "string",
+        "description": "What the agent did with a message.",
+        "enum": [
+          "started",
+          "queued",
+          "handled"
+        ]
+      },
+      "MessagesResponse": {
+        "type": "object",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "pi `AgentMessage` objects (`user`, `assistant`, `toolResult`, …), oldest first."
+          }
+        }
+      },
+      "ModelOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "reasoning",
+          "images"
+        ],
+        "properties": {
+          "context_window": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "images": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reasoning": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProbeModelsRequest": {
+        "type": "object",
+        "description": "Where to look for models: a URL and key, or a saved endpoint's (its stored key is used when\n`api_key` is omitted).",
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "custom_provider_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ProbeModelsResponse": {
+        "type": "object",
+        "required": [
+          "models"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "An RFC 9457 problem document. `code` is a stable, machine-readable reason clients switch on.",
+        "required": [
+          "status",
+          "code",
+          "title"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ProviderKind": {
+        "type": "string",
+        "enum": [
+          "builtin",
+          "custom"
+        ]
+      },
+      "ProviderOption": {
+        "type": "object",
+        "description": "One choice for an agent's provider.",
+        "required": [
+          "id",
+          "name",
+          "group",
+          "kind",
+          "connected",
+          "models"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "description": "Whether agents can use it now: a built-in has its key, a custom one always."
+          },
+          "custom_provider_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Custom: the endpoint's id, for editing it."
+          },
+          "env_var": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Built-in: the secret that holds its key."
+          },
+          "group": {
+            "type": "string",
+            "description": "The account this belongs to: one key can serve several pi providers (OpenCode Zen and Go)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The provider part of `provider/model`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelOption"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ProvidersResponse": {
+        "type": "object",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "catalog_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when pi's model catalog could not be loaded; built-in providers then list no models."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderOption"
+            }
+          }
+        }
+      },
+      "PutSecretRequest": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "admin",
+          "member"
+        ]
+      },
+      "RunState": {
+        "type": "string",
+        "description": "Where an agent's process is in its lifecycle.",
+        "enum": [
+          "stopped",
+          "starting",
+          "running",
+          "backoff"
+        ]
+      },
+      "ScreenKind": {
+        "type": "string",
+        "description": "How the web app shows a computer's screen.",
+        "enum": [
+          "vnc",
+          "embed"
+        ]
+      },
+      "Secret": {
+        "type": "object",
+        "description": "A secret's metadata. The value is never returned.",
+        "required": [
+          "name",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string",
+            "description": "The environment variable agents see, such as `ANTHROPIC_API_KEY`."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SendMessageRequest": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's id for this user message; the event stream uses it for pi's copy."
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The AG-UI run id the client waits on. The run the message starts takes it, and the event\nstream finishes it even when no run starts."
+          }
+        }
+      },
+      "SendMessageResponse": {
+        "type": "object",
+        "required": [
+          "disposition"
+        ],
+        "properties": {
+          "disposition": {
+            "$ref": "#/components/schemas/MessageDisposition"
+          }
+        }
+      },
+      "SessionInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "last_seen_at",
+          "expires_at",
+          "current"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "The session this request was made with."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "user_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "required": [
+          "user"
+        ],
+        "properties": {
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only when the request asked for `delivery: \"token\"`."
+          },
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "SetDefaultComputerProviderRequest": {
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/ComputerProviderKind"
+          }
+        }
+      },
+      "SetupRequest": {
+        "type": "object",
+        "required": [
+          "token",
+          "email",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "The one-time token from the setup link the server printed at start."
+          }
+        }
+      },
+      "SetupStatus": {
+        "type": "object",
+        "required": [
+          "required"
+        ],
+        "properties": {
+          "required": {
+            "type": "boolean",
+            "description": "True until the first admin account exists."
+          }
+        }
+      },
+      "SignUpRequest": {
+        "type": "object",
+        "required": [
+          "invite_token",
+          "email",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "invite_token": {
+            "type": "string",
+            "description": "The token of the invite link that lets this person in."
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "Space": {
+        "type": "object",
+        "description": "A space, as the signed-in person sees it.",
+        "required": [
+          "id",
+          "name",
+          "role",
+          "member_count",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the Unix epoch."
+          },
+          "id": {
+            "type": "string"
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many people belong to it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/SpaceRole",
+            "description": "The signed-in person's role in it."
+          }
+        }
+      },
+      "SpaceInvite": {
+        "type": "object",
+        "description": "An invite link that has not been used yet. The link itself is shown only once, on creation.",
+        "required": [
+          "id",
+          "role",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of whoever made it, if they still have an account."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/SpaceRole"
+          }
+        }
+      },
+      "SpaceMember": {
+        "type": "object",
+        "description": "Someone who belongs to a space.",
+        "required": [
+          "user_id",
+          "name",
+          "email",
+          "role",
+          "joined_at"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "joined_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When they joined, in epoch milliseconds."
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/SpaceRole"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        }
+      },
+      "SpaceRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SpaceRole": {
+        "type": "string",
+        "description": "What someone may do in a space.",
+        "enum": [
+          "owner",
+          "member"
+        ]
+      },
+      "StartSignInResponse": {
+        "type": "object",
+        "required": [
+          "authorization_url"
+        ],
+        "properties": {
+          "authorization_url": {
+            "type": "string",
+            "description": "Open this in the browser. The authorization server sends the person back to Tuttofare."
+          }
+        }
+      },
+      "Subtask": {
+        "type": "object",
+        "description": "What makes an agent a sub-agent: its parent and the task it was started for.",
+        "required": [
+          "parent_id",
+          "task",
+          "state"
+        ],
+        "properties": {
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last finished, in epoch milliseconds."
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last report to the parent."
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskState"
+          },
+          "task": {
+            "type": "string",
+            "description": "What the parent asked for, in a line."
+          }
+        }
+      },
+      "TaskState": {
+        "type": "string",
+        "description": "Where a sub-agent is with the task its parent gave it.",
+        "enum": [
+          "working",
+          "done",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "TokenDelivery": {
+        "type": "string",
+        "description": "How the new session reaches the client.",
+        "enum": [
+          "cookie",
+          "token"
+        ]
+      },
+      "Tool": {
+        "type": "object",
+        "description": "A tool the server offers.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Trigger": {
+        "type": "object",
+        "required": [
+          "id",
+          "agent_id",
+          "name",
+          "kind",
+          "message",
+          "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TriggerKind"
+          },
+          "last_result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`delivered`, `queued`, `no change`, `baseline recorded`, `skipped: …` or `failed: …`."
+          },
+          "last_run_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "message": {
+            "type": "string",
+            "description": "What the agent receives. A webhook appends its request body, a watch what changed."
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For schedules: 5-field cron, such as `0 9 * * Mon-Fri`."
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For schedules: IANA time zone, such as `Europe/Rome`."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "watch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Watch",
+                "description": "For watches: what to check and how often."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TriggerKind": {
+        "type": "string",
+        "enum": [
+          "schedule",
+          "webhook",
+          "watch"
+        ]
+      },
+      "TriggerRunResponse": {
+        "type": "object",
+        "required": [
+          "result"
+        ],
+        "properties": {
+          "result": {
+            "type": "string",
+            "description": "`delivered`, `queued`, `skipped: …` or `failed: …`. A watch that checks something it cannot\nreach answers `failed: …` too."
+          }
+        }
+      },
+      "TriggerWithUrl": {
+        "type": "object",
+        "description": "A trigger and, right after creating a webhook or replacing its token, its URL. The URL holds\nthe secret and is not shown again.",
+        "required": [
+          "trigger"
+        ],
+        "properties": {
+          "trigger": {
+            "$ref": "#/components/schemas/Trigger"
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateAgentRequest": {
+        "type": "object",
+        "description": "Changes to an agent. Omitted fields keep their value. A running agent restarts when its model\nor instructions change.",
+        "properties": {
+          "avatar": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Avatar"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_subagents": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "0 to 20. Turning sub-agents on or off restarts a running agent."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateComputerRequest": {
+        "type": "object",
+        "properties": {
+          "auto_sleep_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "UpdateConnectorRequest": {
+        "type": "object",
+        "description": "Changes to a connector. Omitted fields keep their value; an empty `oauth_client_id`,\n`oauth_client_secret` or `oauth_scope` removes it. Switching `auth_kind` drops the credentials\nof the old kind, and changing the URL ends an OAuth sign-in.",
+        "properties": {
+          "auth_kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AuthKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exposure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Exposure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "headers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/HeaderInput"
+            },
+            "description": "Replaces the headers. A header without a value keeps its current value."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_client_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_client_secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oauth_scope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateCustomProviderRequest": {
+        "type": "object",
+        "description": "Changes to an endpoint. Omitted fields keep their value; an empty `api_key` removes the key.",
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateSpaceMemberRequest": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/SpaceRole"
+          }
+        }
+      },
+      "UpdateTriggerRequest": {
+        "type": "object",
+        "description": "Changes to a trigger. Omitted fields keep their value.",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "watch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Watch",
+                "description": "Watches only. A new watch starts over from a fresh baseline."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "name",
+          "role",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Milliseconds since the Unix epoch."
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        }
+      },
+      "Watch": {
+        "type": "object",
+        "description": "What a watch checks and how often.",
+        "required": [
+          "source",
+          "target"
+        ],
+        "properties": {
+          "arguments": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`tool`: the arguments object."
+          },
+          "connector_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`tool`: the connector that has the tool."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For JSON results: compare only these keys, wherever they appear, such as `id` and\n`modifiedTime`. Empty compares everything."
+          },
+          "interval_minutes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "$ref": "#/components/schemas/WatchSource"
+          },
+          "target": {
+            "type": "string",
+            "description": "`files`: paths, one per line. `url`: the URL. `command`: a shell command. `tool`: the tool's\nname."
+          }
+        }
+      },
+      "WatchSource": {
+        "type": "string",
+        "description": "Where a watch looks.",
+        "enum": [
+          "files",
+          "url",
+          "command",
+          "tool"
+        ]
+      },
+      "WebhookResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/WebhookStatus"
+          }
+        }
+      },
+      "WebhookStatus": {
+        "type": "string",
+        "enum": [
+          "delivered",
+          "queued"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "session_cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "tuttofare_session"
+      }
+    }
+  }
+}
