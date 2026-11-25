@@ -1,0 +1,101 @@
+import { abortAgent, answerInput, isProblem, problemMessage, sendMessage } from '@tuttofare/api'
+import type { StreamChunk, UIMessage } from '@tanstack/ai/client'
+import type { SubscribeConnectionAdapter } from '@tanstack/ai-react'
+import { adaptChunk, chunkContext, type InputPayload } from './agui'
+
+/** A push queue read as an async iterable, ended by `close`. */
+class ChunkQueue implements AsyncIterable<StreamChunk> {
+  private items: StreamChunk[] = []
+  private waiting: ((result: IteratorResult<StreamChunk>) => void) | null = null
+  private closed = false
+
+  push(chunk: StreamChunk) {
+    if (this.closed) return
+    if (this.waiting) {
+      const resolve = this.waiting
+      this.waiting = null
+      resolve({ value: chunk, done: false })
+    } else {
+      this.items.push(chunk)
+    }
+  }
+
+  close() {
+    this.closed = true
+    this.waiting?.({ value: undefined, done: true })
+    this.waiting = null
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<StreamChunk> {
+    return {
+      next: () => {
+        const item = this.items.shift()
+        if (item) return Promise.resolve({ value: item, done: false })
+        if (this.closed) return Promise.resolve({ value: undefined, done: true })
+        return new Promise((resolve) => (this.waiting = resolve))
+      },
+    }
+  }
+}
+
+function userText(message: UIMessage | undefined): string {
+  if (!message || message.role !== 'user') return ''
+  return message.parts.map((part) => (part.type === 'text' ? part.content : '')).join('')
+}
+
+/**
+ * A TanStack AI connection to one agent. The server already speaks AG-UI, so events pass through
+ * `adaptChunk`; sends become `sendMessage` and interrupt answers `answerInput`, both carrying the
+ * run id the client waits on.
+ */
+export function agentConnection(agentId: string): SubscribeConnectionAdapter {
+  const context = chunkContext()
+
+  return {
+    subscribe(signal) {
+      const chunks = new ChunkQueue()
+      const source = new EventSource(`/api/v1/agents/${encodeURIComponent(agentId)}/events`)
+      source.addEventListener('message', (message) => {
+        const chunk = adaptChunk(JSON.parse(message.data) as StreamChunk, context)
+        if (chunk) chunks.push(chunk)
+      })
+      const stop = () => {
+        source.close()
+        chunks.close()
+      }
+      if (signal?.aborted) stop()
+      signal?.addEventListener('abort', stop)
+      return chunks
+    },
+
+    async send(messages, _data, _signal, run) {
+      if (run.resume?.length) {
+        for (const item of run.resume) {
+          const payload = item.status === 'resolved' ? (item.payload as InputPayload) : {}
+          const { error } = await answerInput({
+            path: { id: agentId, request_id: item.interruptId },
+            body: { ...payload, run_id: run.runId },
+          })
+          // Answered elsewhere or expired: the agent has moved on, which is what was wanted.
+          if (error && !(isProblem(error) && error.status === 409)) throw new Error(problemMessage(error))
+        }
+        return
+      }
+
+      const message = messages.at(-1) as UIMessage | undefined
+      if (message) context.sent.add(message.id)
+      const { error } = await sendMessage({
+        path: { id: agentId },
+        body: { message: userText(message), run_id: run.runId, message_id: message?.id },
+      })
+      if (error) {
+        if (message) context.sent.delete(message.id)
+        throw new Error(problemMessage(error))
+      }
+    },
+
+    async cancelRun() {
+      await abortAgent({ path: { id: agentId } })
+    },
+  }
+}
