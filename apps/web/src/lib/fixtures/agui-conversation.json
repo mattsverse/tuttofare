@@ -1,0 +1,155 @@
+[
+  {
+    "protocolVersion": "1.0",
+    "runId": "run-a",
+    "threadId": "agent-1",
+    "type": "RUN_STARTED"
+  },
+  {
+    "messageId": "msg-a",
+    "role": "user",
+    "type": "TEXT_MESSAGE_START"
+  },
+  {
+    "delta": "deploy",
+    "messageId": "msg-a",
+    "type": "TEXT_MESSAGE_CONTENT"
+  },
+  {
+    "messageId": "msg-a",
+    "type": "TEXT_MESSAGE_END"
+  },
+  {
+    "messageId": "live-1",
+    "role": "assistant",
+    "type": "TEXT_MESSAGE_START"
+  },
+  {
+    "delta": "ask first",
+    "messageId": "live-1-thinking",
+    "type": "REASONING_MESSAGE_CONTENT"
+  },
+  {
+    "messageId": "live-1",
+    "type": "TEXT_MESSAGE_END"
+  },
+  {
+    "toolCallId": "c1",
+    "toolCallName": "ask_user",
+    "type": "TOOL_CALL_START"
+  },
+  {
+    "delta": "{\"options\":[\"Yes\",\"Later\"],\"question\":\"Deploy now?\"}",
+    "toolCallId": "c1",
+    "type": "TOOL_CALL_ARGS"
+  },
+  {
+    "toolCallId": "c1",
+    "type": "TOOL_CALL_END"
+  },
+  {
+    "outcome": {
+      "interrupts": [
+        {
+          "id": "ui-1",
+          "message": "Deploy now?",
+          "metadata": {
+            "tuttofare:inputRequest": {
+              "expires_at": null,
+              "id": "ui-1",
+              "kind": "select",
+              "message": null,
+              "options": [
+                "Yes",
+                "Later"
+              ],
+              "placeholder": null,
+              "prefill": null,
+              "title": "Deploy now?"
+            }
+          },
+          "reason": "input"
+        }
+      ],
+      "type": "interrupt"
+    },
+    "runId": "run-a",
+    "threadId": "agent-1",
+    "type": "RUN_FINISHED"
+  },
+  {
+    "protocolVersion": "1.0",
+    "runId": "run-b",
+    "threadId": "agent-1",
+    "type": "RUN_STARTED"
+  },
+  {
+    "content": "Yes",
+    "messageId": "result-c1",
+    "role": "tool",
+    "toolCallId": "c1",
+    "type": "TOOL_CALL_RESULT"
+  },
+  {
+    "messageId": "live-2",
+    "role": "assistant",
+    "type": "TEXT_MESSAGE_START"
+  },
+  {
+    "delta": "Deployed.",
+    "messageId": "live-2",
+    "type": "TEXT_MESSAGE_CONTENT"
+  },
+  {
+    "messageId": "live-2",
+    "type": "TEXT_MESSAGE_END"
+  },
+  {
+    "messages": [
+      {
+        "content": "deploy",
+        "id": "msg-a",
+        "role": "user"
+      },
+      {
+        "content": "ask first",
+        "id": "live-1-r0",
+        "role": "reasoning"
+      },
+      {
+        "id": "live-1",
+        "role": "assistant",
+        "toolCalls": [
+          {
+            "function": {
+              "arguments": "{\"options\":[\"Yes\",\"Later\"],\"question\":\"Deploy now?\"}",
+              "name": "ask_user"
+            },
+            "id": "c1",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "Yes",
+        "id": "h2",
+        "role": "tool",
+        "toolCallId": "c1"
+      },
+      {
+        "content": "Deployed.",
+        "id": "live-2",
+        "role": "assistant"
+      }
+    ],
+    "type": "MESSAGES_SNAPSHOT"
+  },
+  {
+    "outcome": {
+      "type": "success"
+    },
+    "runId": "run-b",
+    "threadId": "agent-1",
+    "type": "RUN_FINISHED"
+  }
+]

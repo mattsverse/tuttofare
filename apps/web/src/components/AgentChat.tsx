@@ -1,0 +1,537 @@
+import { type Agent, type InputRequest, abortAgentMutation, problemMessage } from '@tuttofare/api'
+import type { MessagePart, UIMessage } from '@tanstack/ai/client'
+import { useChat } from '@tanstack/ai-react'
+import { useMutation } from '@tanstack/react-query'
+import {
+  ArrowUpIcon,
+  BrainIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  EyeIcon,
+  MessageCircleQuestionIcon,
+  ScrollTextIcon,
+  SquareIcon,
+  WebhookIcon,
+  WrenchIcon,
+} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { AgentAvatar } from '@/components/AgentAvatar'
+import { Markdown } from '@/components/Markdown'
+import { Bubble, BubbleContent } from '@/components/ui/bubble'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Input } from '@/components/ui/input'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
+import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker'
+import { Message, MessageContent } from '@/components/ui/message'
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from '@/components/ui/message-scroller'
+import { Spinner } from '@/components/ui/spinner'
+import { Textarea } from '@/components/ui/textarea'
+import { markSeen } from '@/lib/agent-activity'
+import { agentConnection } from '@/lib/agent-connection'
+import { type InputPayload, inputRequestOf } from '@/lib/agui'
+import { formatOutput, summarizeArgs } from '@/lib/chat'
+import { parseSubagentNote, spawnedId } from '@/lib/subagents'
+import { type ChatItem, type FiredTrigger, TRIGGER_KEY, type TriggerKind, groupRuns, readTriggerEvent } from '@/lib/trigger-runs'
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from '@/components/ui/trace'
+import { SubagentNoteCard } from '@/components/Subagents'
+import { cn } from '@/lib/utils'
+import { SpaceLink } from '@/components/SpaceLink'
+
+export function AgentChat({ agent }: { agent: Agent }) {
+  const running = agent.status.state === 'running'
+  const connection = useMemo(() => agentConnection(agent.id), [agent.id])
+  // Triggers announced for messages still streaming, until a snapshot carries them as metadata.
+  const [liveTriggers, setLiveTriggers] = useState<ReadonlyMap<string, FiredTrigger>>(() => new Map())
+  const chat = useChat({
+    connection,
+    threadId: agent.id,
+    live: true,
+    onError: (error) => toast.error(problemMessage(error)),
+    onCustomEvent: (name, value) => {
+      const event = name === TRIGGER_KEY ? readTriggerEvent(value) : null
+      if (event) setLiveTriggers((current) => new Map(current).set(event.messageId, event.fired))
+    },
+  })
+
+  // Work finished while this conversation is on screen has been seen.
+  const settledAt = agent.status.settled_at
+  useEffect(() => {
+    if (settledAt != null) markSeen(agent.id, settledAt)
+  }, [agent.id, settledAt])
+
+  // A question answered in another tab, or one pi gave up on, is dropped here too. Only ids the
+  // status has shown count, so an interrupt that arrives before its status is left alone.
+  const pendingIds = new Set(agent.status.pending_input.map((request) => request.id))
+  const shown = useRef(new Set<string>())
+  useEffect(() => {
+    for (const id of pendingIds) shown.current.add(id)
+    for (const interrupt of chat.interrupts) {
+      if (interrupt.kind !== 'generic' || interrupt.status !== 'pending') continue
+      if (shown.current.has(interrupt.interruptId) && !pendingIds.has(interrupt.interruptId)) interrupt.cancel()
+    }
+  })
+
+  const questions = chat.interrupts.filter(
+    (interrupt) => interrupt.kind === 'generic' && pendingIds.has(interrupt.interruptId),
+  )
+  const working = running && agent.status.busy && questions.length === 0
+  const items = useMemo(() => groupRuns(chat.messages, liveTriggers), [chat.messages, liveTriggers])
+  // A run shows its own progress, so it replaces the "Working…" line.
+  const runWorking = working && items.at(-1)?.kind === 'run'
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* The scroller mounts with the first message, not around this placeholder: it counts its
+          children, and a placeholder swapped for the whole history reads as new messages arriving,
+          which pins the view to the first user message instead of the end. */}
+      {chat.messages.length === 0 && questions.length === 0 && !working ? (
+        <div className="m-auto grid max-w-md justify-items-center gap-2 p-4 text-center">
+          <AgentAvatar avatar={agent.avatar} className="size-16" />
+          <p className="font-medium">{agent.name}</p>
+          {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
+          <p className="text-sm text-muted-foreground">
+            {running ? 'No messages yet. Say hello.' : 'Start the agent to see and continue its conversation.'}
+          </p>
+        </div>
+      ) : (
+        <MessageScrollerProvider defaultScrollPosition="end">
+          <MessageScroller className="min-h-0 flex-1">
+            <MessageScrollerViewport>
+              <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 py-6">
+                {items.map((item, index) => {
+                  const last = index === items.length - 1
+                  if (item.kind === 'run') {
+                    // A trigger isn't the person speaking, so it doesn't pull the view to itself.
+                    return (
+                      <MessageScrollerItem key={item.trigger.id} messageId={item.trigger.id}>
+                        <TriggerRun run={item} running={last && working} />
+                      </MessageScrollerItem>
+                    )
+                  }
+                  const { message } = item
+                  return (
+                    <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={message.role === 'user'}>
+                      <ChatMessage message={message} streaming={agent.status.busy && last && message.role === 'assistant'} />
+                    </MessageScrollerItem>
+                  )
+                })}
+                {questions.map((interrupt) =>
+                  interrupt.kind === 'generic' ? (
+                    <MessageScrollerItem key={interrupt.id} messageId={interrupt.id}>
+                      <QuestionCard
+                        request={inputRequestOf(interrupt)}
+                        busy={interrupt.status !== 'pending'}
+                        onAnswer={(payload) => interrupt.resolveInterrupt(payload)}
+                        onDismiss={() => interrupt.cancel()}
+                      />
+                    </MessageScrollerItem>
+                  ) : null,
+                )}
+                {working && !runWorking && (
+                  <MessageScrollerItem>
+                    <Marker role="status">
+                      <MarkerIcon>
+                        <Spinner />
+                      </MarkerIcon>
+                      <MarkerContent>Working…</MarkerContent>
+                    </Marker>
+                  </MessageScrollerItem>
+                )}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton />
+          </MessageScroller>
+        </MessageScrollerProvider>
+      )}
+      <Composer
+        agent={agent}
+        onSend={(text) => chat.sendMessage(text)}
+        sending={chat.status === 'submitted'}
+      />
+    </div>
+  )
+}
+
+function ChatMessage({ message, streaming }: { message: UIMessage; streaming: boolean }) {
+  if (message.role === 'system') {
+    const text = message.parts.map((part) => (part.type === 'text' ? part.content : '')).join('\n')
+    return (
+      <Marker variant="separator">
+        <MarkerContent className="line-clamp-2 text-xs">{text}</MarkerContent>
+      </Marker>
+    )
+  }
+  const user = message.role === 'user'
+  // Reports and messages between an agent and its sub-agents arrive as user messages.
+  const note = user && message.parts.length === 1 && message.parts[0]?.type === 'text' ? parseSubagentNote(message.parts[0].content) : null
+  if (note) {
+    return (
+      <Message align="start">
+        <MessageContent className="w-full">
+          <SubagentNoteCard note={note} />
+        </MessageContent>
+      </Message>
+    )
+  }
+  const metadata = (message.metadata ?? {}) as { stopReason?: string; errorMessage?: string }
+  return (
+    <Message align={user ? 'end' : 'start'}>
+      <MessageContent>
+        {message.parts.map((part, index) => (
+          // Parts have no ids; they are only ever appended, so the position is stable.
+          // react-doctor-disable-next-line react-doctor/no-array-index-as-key
+          <Part key={index} part={part} user={user} streaming={streaming && index === message.parts.length - 1} />
+        ))}
+        {metadata.stopReason === 'error' && (
+          <Bubble variant="destructive">
+            <BubbleContent>{metadata.errorMessage ?? 'The model returned an error.'}</BubbleContent>
+          </Bubble>
+        )}
+        {metadata.stopReason === 'aborted' && (
+          <Marker>
+            <MarkerIcon>
+              <SquareIcon />
+            </MarkerIcon>
+            <MarkerContent className="text-xs">Stopped</MarkerContent>
+          </Marker>
+        )}
+      </MessageContent>
+    </Message>
+  )
+}
+
+const TRIGGER_ICONS = { schedule: ClockIcon, watch: EyeIcon, webhook: WebhookIcon } satisfies Record<TriggerKind, unknown>
+const TRIGGER_LABELS = { schedule: 'Schedule', watch: 'Watch', webhook: 'Webhook' } satisfies Record<TriggerKind, string>
+
+/** A trigger and everything the agent did about it. Runs with nothing to say start folded. */
+function TriggerRun({ run, running }: { run: Extract<ChatItem, { kind: 'run' }>; running: boolean }) {
+  // Follows the run (open while working or when it has something to say) until the person picks.
+  const [open, setOpen] = useState<boolean>()
+  const { fired, messages } = run
+  const Icon = TRIGGER_ICONS[fired.kind]
+  const label = TRIGGER_LABELS[fired.kind]
+  const tools = messages.reduce((count, message) => count + message.parts.filter((part) => part.type === 'tool-call').length, 0)
+  const details = [
+    fired.at && formatFiredAt(fired.at),
+    tools > 0 && `${tools} tool ${tools === 1 ? 'call' : 'calls'}`,
+    !running && run.quiet && 'nothing to report',
+  ].filter(Boolean)
+  return (
+    <Trace>
+      <TraceCollapsible open={open ?? (running || !run.quiet)} onOpenChange={setOpen}>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={running ? 'running' : undefined}>
+            <TraceIcon>
+              <Icon />
+            </TraceIcon>
+            <TraceTitle>
+              {running ? 'Running' : 'Ran'} {label.toLowerCase()} <span className="font-medium text-foreground">{fired.name}</span>
+            </TraceTitle>
+            {details.length > 0 && <TraceDescription>{details.join(' · ')}</TraceDescription>}
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent className="flex flex-col gap-4 text-foreground">
+          <Trace>
+            <TraceCollapsible>
+              <TraceCollapsibleTrigger>
+                <TraceLine>
+                  <TraceIcon>
+                    <ScrollTextIcon />
+                  </TraceIcon>
+                  <TraceTitle>{label} prompt</TraceTitle>
+                </TraceLine>
+              </TraceCollapsibleTrigger>
+              <TraceCollapsibleContent className="max-h-80 overflow-auto font-mono text-xs whitespace-pre-wrap">
+                {run.prompt}
+              </TraceCollapsibleContent>
+            </TraceCollapsible>
+          </Trace>
+          {messages.map((message, index) => (
+            <ChatMessage
+              key={message.id}
+              message={message}
+              streaming={running && index === messages.length - 1 && message.role === 'assistant'}
+            />
+          ))}
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
+  )
+}
+
+/** The time alone for today, with the date otherwise. */
+function formatFiredAt(at: Date): string {
+  const today = at.toDateString() === new Date().toDateString()
+  return at.toLocaleString(undefined, today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function Part({ part, user, streaming }: { part: MessagePart; user: boolean; streaming: boolean }) {
+  switch (part.type) {
+    case 'text':
+      return <TextPart content={part.content} user={user} streaming={streaming} />
+    case 'thinking':
+      if (!part.content.trim()) return null
+      return (
+        <Disclosure icon={<BrainIcon />} label="Thinking">
+          <Markdown text={part.content} streaming={streaming} />
+        </Disclosure>
+      )
+    case 'tool-call':
+      return <ToolCallPart part={part} />
+    case 'tool-result':
+      // Shown inside its tool call; only failures get their own line.
+      if (part.state !== 'error') return null
+      return (
+        <Bubble variant="destructive">
+          <BubbleContent className="font-mono text-xs whitespace-pre-wrap">
+            {formatOutput(part.content) || 'The tool failed.'}
+          </BubbleContent>
+        </Bubble>
+      )
+    default:
+      return null
+  }
+}
+
+function TextPart({ content, user, streaming }: { content: string; user: boolean; streaming: boolean }) {
+  if (!content.trim()) return null
+  if (user) {
+    return (
+      <Bubble variant="muted" align="end">
+        <BubbleContent className="whitespace-pre-wrap">{content}</BubbleContent>
+      </Bubble>
+    )
+  }
+  return (
+    <Bubble variant="ghost" align="start">
+      <BubbleContent>
+        <Markdown text={content} streaming={streaming} />
+      </BubbleContent>
+    </Bubble>
+  )
+}
+
+function ToolCallPart({ part }: { part: Extract<MessagePart, { type: 'tool-call' }> }) {
+  const done = part.state === 'complete' || part.output !== undefined
+  const spawned = part.name === 'spawn_subagent' ? spawnedId(part.output) : null
+  const disclosure = (
+    <Disclosure
+      icon={done ? <WrenchIcon /> : <Spinner />}
+      label={
+        <>
+          <span className="font-medium text-foreground">{part.name}</span>{' '}
+          <span className="font-mono">{summarizeArgs(part.input ?? safeParse(part.arguments))}</span>
+        </>
+      }
+    >
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap">
+        {part.output === undefined ? 'Running…' : formatOutput(part.output) || '(no output)'}
+      </pre>
+    </Disclosure>
+  )
+  if (!spawned) return disclosure
+  return (
+    <>
+      {disclosure}
+      <Marker className="text-xs">
+        <MarkerIcon>
+          <ChevronRightIcon />
+        </MarkerIcon>
+        <MarkerContent>
+          <SpaceLink to={`/agents/${spawned}`}>Open the sub-agent's conversation</SpaceLink>
+        </MarkerContent>
+      </Marker>
+    </>
+  )
+}
+
+function safeParse(json: string): unknown {
+  try {
+    return JSON.parse(json)
+  } catch {
+    return json
+  }
+}
+
+function Disclosure({ icon, label, children }: { icon: React.ReactNode; label: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <Collapsible className="w-full min-w-0">
+      <CollapsibleTrigger className="group/disclosure w-full min-w-0 cursor-pointer">
+        <Marker className="text-xs">
+          <MarkerIcon>{icon}</MarkerIcon>
+          <MarkerContent className="truncate">{label}</MarkerContent>
+          <ChevronRightIcon className="ml-auto size-3.5! shrink-0 transition-transform group-data-[panel-open]/disclosure:rotate-90" />
+        </Marker>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mt-2 rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+function QuestionCard({
+  request,
+  busy,
+  onAnswer,
+  onDismiss,
+}: {
+  request: InputRequest | undefined
+  busy: boolean
+  onAnswer: (payload: InputPayload) => void
+  onDismiss: () => void
+}) {
+  const [text, setText] = useState(request?.prefill ?? '')
+  if (!request) return null
+  return (
+    <div className="grid gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+      <p className="flex items-start gap-2 font-medium">
+        <MessageCircleQuestionIcon className="mt-0.5 size-4 shrink-0 text-amber-500" />
+        <span className="whitespace-pre-wrap">{request.title || 'The agent needs your input.'}</span>
+      </p>
+      {request.message && <p className="whitespace-pre-wrap text-muted-foreground">{request.message}</p>}
+      {request.kind === 'select' && (
+        <div className="flex flex-wrap gap-2">
+          {request.options.map((option) => (
+            <Button key={option} variant="outline" size="sm" disabled={busy} onClick={() => onAnswer({ value: option })}>
+              {option}
+            </Button>
+          ))}
+        </div>
+      )}
+      {request.kind === 'confirm' && (
+        <div className="flex gap-2">
+          <Button size="sm" disabled={busy} onClick={() => onAnswer({ confirmed: true })}>
+            Yes
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer({ confirmed: false })}>
+            No
+          </Button>
+        </div>
+      )}
+      {(request.kind === 'input' || request.kind === 'editor') && (
+        <form
+          className="grid gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            onAnswer({ value: text })
+          }}
+        >
+          {request.kind === 'input' ? (
+            <Input
+              autoFocus
+              value={text}
+              placeholder={request.placeholder ?? 'Your answer'}
+              onChange={(event) => setText(event.target.value)}
+            />
+          ) : (
+            <Textarea autoFocus rows={6} value={text} onChange={(event) => setText(event.target.value)} />
+          )}
+          <div>
+            <Button type="submit" size="sm" disabled={busy}>
+              Answer
+            </Button>
+          </div>
+        </form>
+      )}
+      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+        <button type="button" className="underline underline-offset-4 hover:text-foreground" disabled={busy} onClick={onDismiss}>
+          Dismiss
+        </button>
+        {request.expires_at && <span>Answers itself at {new Date(request.expires_at).toLocaleTimeString()}</span>}
+      </div>
+    </div>
+  )
+}
+
+function Composer({
+  agent,
+  onSend,
+  sending,
+}: {
+  agent: Agent
+  onSend: (text: string) => Promise<void>
+  sending: boolean
+}) {
+  const [message, setMessage] = useState('')
+  const running = agent.status.state === 'running'
+  const busy = agent.status.busy
+  const abort = useMutation({ ...abortAgentMutation(), onError: (error) => toast.error(problemMessage(error)) })
+  const submit = () => {
+    const text = message.trim()
+    if (!text || !running) return
+    setMessage('')
+    if (busy) toast('Queued until the agent finishes its current work')
+    void onSend(text)
+  }
+
+  return (
+    <form
+      className="mx-auto w-full max-w-3xl px-4 pb-4"
+      onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}
+    >
+      <InputGroup>
+        <InputGroupTextarea
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              submit()
+            }
+          }}
+          placeholder={running ? `Message ${agent.name}…` : 'The agent is not running.'}
+          disabled={!running}
+          rows={2}
+          className="max-h-60 min-h-16"
+        />
+        <InputGroupAddon align="block-end" className="gap-2">
+          <span className="text-xs text-muted-foreground">Enter to send, Shift+Enter for a new line</span>
+          {busy && (
+            <InputGroupButton
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              disabled={abort.isPending}
+              onClick={() => abort.mutate({ path: { id: agent.id } })}
+            >
+              <SquareIcon />
+              Stop
+            </InputGroupButton>
+          )}
+          <InputGroupButton
+            type="submit"
+            variant="default"
+            size="icon-sm"
+            className={cn(!busy && 'ml-auto')}
+            disabled={!running || !message.trim() || sending}
+            aria-label={busy ? 'Queue message' : 'Send message'}
+          >
+            <ArrowUpIcon />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </form>
+  )
+}

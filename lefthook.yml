@@ -1,0 +1,30 @@
+# Install with `lefthook install` (after `git init`).
+pre-commit:
+  parallel: true
+  jobs:
+    - name: rustfmt
+      glob: "*.rs"
+      run: cargo fmt --check
+    - name: clippy
+      glob: "*.{rs,toml,sql,lock}"
+      run: cargo clippy --workspace --all-targets --locked -- -D warnings
+    # Lints and type-checks the whole app (oxlint + tsrs): a change can break types in other files.
+    - name: oxlint
+      glob: "{apps/web,packages/api}/**/*.{ts,tsx,json}"
+      run: cd apps/web && bun run lint
+    - name: oxlint-api
+      glob: "packages/api/**/*.{ts,json}"
+      run: cd packages/api && bun run lint
+    - name: api-check
+      glob: "{apps/server/**/*.rs,packages/api/src/generated/**/*}"
+      run: just api-check
+
+commit-msg:
+  jobs:
+    - name: conventional-commit
+      run: cog verify --ignore-merge-commits --ignore-fixup-commits --file {1}
+
+pre-push:
+  jobs:
+    - name: test
+      run: just test
