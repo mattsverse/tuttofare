@@ -8,7 +8,7 @@ setup:
     bun install --frozen-lockfile
     lefthook install || echo "lefthook: run 'git init' first, then 'lefthook install'"
 
-# Rust API on :8787 (restarts on change) and Vite on :8888 (proxies /api). Open http://127.0.0.1:8888.
+# Rust API on :8787 (restarts on change) and Vite on :8888 (proxies /api). Open TUTTOFARE_ORIGIN (default http://127.0.0.1:8888).
 dev:
     #!/usr/bin/env bash
     # Bash 3.2 compatible (macOS): the server runs in the background, Vite in the foreground.

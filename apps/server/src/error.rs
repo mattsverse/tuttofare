@@ -20,6 +20,9 @@ pub enum ApiError {
     Unauthenticated,
     #[error("forbidden")]
     Forbidden,
+    /// Forbidden, with a stable code and a reason for the person.
+    #[error("{0}")]
+    Refused(&'static str, String),
     #[error("not found")]
     NotFound,
     #[error("{0}")]
@@ -49,6 +52,7 @@ impl ApiError {
         match self {
             Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "authentication_required", None),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden", None),
+            Self::Refused(code, detail) => (StatusCode::FORBIDDEN, code, Some(detail.clone())),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found", None),
             Self::BadRequest(code, detail) => (StatusCode::BAD_REQUEST, code, Some(detail.clone())),
             Self::Conflict(code, detail) => (StatusCode::CONFLICT, code, Some(detail.clone())),
