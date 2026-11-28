@@ -27,5 +27,8 @@ See README.md for layout and commands. Rules that are not obvious from the code:
 
 ## How To PR
 
-- prs name should be a description of the branch; avoid using the default which usually is the first commit (it messes with the changelog)
+- Title a PR as a plain-English sentence a person would read in a list, saying what it delivers: "Landing
+  page and documentation site", "Sign in to boat.dev". Commits carry the Conventional Commits prefix; the
+  title does not. Replace GitHub's default title (the branch name or the first commit), which messes with
+  the changelog.
 - when working on a feature, do not add `fix` commits for that same feature; prefer using --fixup and autosquash.

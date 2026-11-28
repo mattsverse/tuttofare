@@ -4,7 +4,8 @@ WORKDIR /src
 COPY package.json bun.lock bunfig.toml ./
 COPY apps/web/package.json apps/web/
 COPY packages/api/package.json packages/api/
-RUN bun install --frozen-lockfile
+# Only what the embedded web app needs: apps/landing is the public site, deployed on its own.
+RUN bun install --frozen-lockfile --filter web --filter @tuttofare/api
 COPY apps/web apps/web
 COPY packages/api packages/api
 RUN cd apps/web && bun run build

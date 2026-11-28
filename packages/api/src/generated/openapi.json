@@ -4,8 +4,8 @@
     "title": "Tuttofare API",
     "description": "",
     "license": {
-      "name": "Apache-2.0",
-      "identifier": "Apache-2.0"
+      "name": "MIT",
+      "identifier": "MIT"
     },
     "version": "0.1.0"
   },
