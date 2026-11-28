@@ -1,6 +1,8 @@
 import { createRootRoute, HeadContent, Link, Outlet, Scripts } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import { Logo } from '@/components/Logo'
+import { NotFound } from '@/components/NotFound'
+import { absolute, ogImage } from '@/seo'
 import { site } from '@/site'
 import css from '@/styles.css?url'
 
@@ -11,13 +13,23 @@ export const Route = createRootRoute({
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       { title: `${site.name}: ${site.tagline}` },
       { name: 'description', content: site.description },
-      { property: 'og:title', content: site.name },
-      { property: 'og:description', content: site.description },
       { name: 'theme-color', content: '#18181b' },
+      // Shared by every page; each route adds its own title, description and URL (src/seo.ts).
+      { property: 'og:site_name', content: site.name },
+      { property: 'og:locale', content: 'en_US' },
+      { property: 'og:image', content: absolute(ogImage.path) },
+      { property: 'og:image:width', content: String(ogImage.width) },
+      { property: 'og:image:height', content: String(ogImage.height) },
+      { property: 'og:image:alt', content: ogImage.alt },
+      { name: 'twitter:card', content: 'summary_large_image' },
+      { name: 'twitter:image', content: absolute(ogImage.path) },
+      { name: 'twitter:image:alt', content: ogImage.alt },
     ],
     links: [
       { rel: 'stylesheet', href: css },
       { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+      { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+      { rel: 'sitemap', type: 'application/xml', href: '/sitemap.xml' },
     ],
   }),
   component: RootLayout,
@@ -90,9 +102,7 @@ function SiteFooter() {
       <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-10 text-sm text-muted-foreground sm:flex-row sm:items-center sm:px-6">
         <div className="flex items-center gap-2">
           <Logo className="size-5" />
-          <span>
-            <span className="font-medium text-foreground">{site.name}</span>: Italian for “the one who does a bit of everything”.
-          </span>
+          <span className="font-medium text-foreground">{site.name}</span>
         </div>
         <nav className="flex gap-5 sm:ml-auto">
           <Link to="/docs" className="hover:text-foreground">
@@ -107,18 +117,6 @@ function SiteFooter() {
         </nav>
       </div>
     </footer>
-  )
-}
-
-function NotFound() {
-  return (
-    <main className="mx-auto grid max-w-md flex-1 place-content-center gap-3 px-4 py-24 text-center">
-      <p className="font-display text-6xl">404</p>
-      <p className="text-muted-foreground">This page does not exist.</p>
-      <Link to="/" className="text-sm font-medium underline underline-offset-4">
-        Back home
-      </Link>
-    </main>
   )
 }
 

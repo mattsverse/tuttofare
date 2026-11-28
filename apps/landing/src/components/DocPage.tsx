@@ -11,7 +11,7 @@ export function DocPage({ doc }: { doc: Doc }) {
     <div className="flex gap-10 py-10 lg:py-14">
       <article className="min-w-0 flex-1">
         <header className="mb-10">
-          <h1 className="font-display text-4xl tracking-tight sm:text-5xl">{doc.title}</h1>
+          <h1 className="text-3xl font-semibold tracking-[-0.03em] sm:text-4xl">{doc.title}</h1>
           {doc.description && <p className="mt-4 text-lg leading-8 text-muted-foreground">{doc.description}</p>}
         </header>
         {/* Our own HTML, rendered at build time from content/docs (content-collections.ts). */}

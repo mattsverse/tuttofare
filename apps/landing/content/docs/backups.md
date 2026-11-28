@@ -2,7 +2,7 @@
 title: Backups and upgrades
 description: "What to back up, how to restore, and what happens when you upgrade."
 group: Deploy
-order: 6
+order: 10
 ---
 
 ## What to back up

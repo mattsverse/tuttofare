@@ -2,7 +2,7 @@
 title: Configuration reference
 description: "Every setting of tuttofare serve, as a flag or an environment variable."
 group: Deploy
-order: 5
+order: 8
 ---
 
 Each setting is a flag of `tuttofare serve` or an environment variable; the flag wins when both are set.

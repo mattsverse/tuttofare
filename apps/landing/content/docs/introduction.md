@@ -33,5 +33,7 @@ a clean environment.
 - [Quick start](/docs/quick-start): run it locally with Docker and make a first agent.
 - [Docker](/docs/docker): the container image, Compose and persistent data.
 - [Postgres](/docs/postgres): use Postgres instead of SQLite.
+- [Coolify](/docs/coolify) and [Dokploy](/docs/dokploy): deploy on a self-hosted platform.
+- [Tailscale](/docs/tailscale): keep it private to your tailnet and let agents reach your devices.
 - [Configuration reference](/docs/configuration): every flag and environment variable.
 - [Concepts](/docs/concepts): spaces, agents, computers, connectors and triggers.

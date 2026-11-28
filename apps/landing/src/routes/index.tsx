@@ -18,9 +18,30 @@ import {
   TriggersMockup,
 } from '@/components/mockups/FeatureMockups'
 import { CopyCommand } from '@/components/CopyCommand'
+import { absolute, pageHead } from '@/seo'
 import { site } from '@/site'
 
 export const Route = createFileRoute('/')({
+  head: () => {
+    const head = pageHead({
+      title: `${site.name}: ${site.tagline}`,
+      description: site.description,
+      path: '/',
+      type: 'website',
+    })
+    const app = {
+      '@context': 'https://schema.org',
+      '@type': 'SoftwareApplication',
+      name: site.name,
+      description: site.description,
+      url: absolute('/'),
+      applicationCategory: 'DeveloperApplication',
+      operatingSystem: 'Linux, macOS',
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+      sameAs: [site.repo],
+    }
+    return { ...head, scripts: [{ type: 'application/ld+json', children: JSON.stringify(app) }] }
+  },
   component: Home,
 })
 
@@ -128,11 +149,8 @@ function Hero() {
       />
       <div className="mx-auto max-w-6xl px-4 pt-16 sm:px-6 sm:pt-24">
         <div className="mx-auto max-w-3xl text-center">
-          <p className="inline-flex items-center gap-2 rounded-full border bg-card px-3 py-1 text-xs text-muted-foreground shadow-xs">
-            <span className="size-1.5 rounded-full bg-brand" /> Self-hosted · one binary
-          </p>
-          <h1 className="mt-6 font-display text-5xl leading-[1.05] tracking-tight text-balance sm:text-7xl">
-            Give each agent a computer, a schedule and <em className="text-brand">a memory</em>
+          <h1 className="text-4xl leading-[1.08] font-semibold tracking-[-0.035em] text-balance sm:text-6xl">
+            Give each agent a computer, a schedule and <span className="text-brand">a memory</span>
           </h1>
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-8 text-pretty text-muted-foreground">
             Tuttofare runs long-lived AI agents on your own server. Each keeps its conversation across restarts, works
@@ -166,7 +184,7 @@ function SectionIntro({ eyebrow, title, children }: { eyebrow: string; title: st
   return (
     <div className="max-w-2xl">
       <p className="text-sm font-medium text-brand">{eyebrow}</p>
-      <h2 className="mt-3 font-display text-4xl leading-tight tracking-tight text-balance sm:text-5xl">{title}</h2>
+      <h2 className="mt-3 text-3xl leading-tight font-semibold tracking-[-0.03em] text-balance sm:text-4xl">{title}</h2>
       <p className="mt-5 text-lg leading-8 text-muted-foreground">{children}</p>
     </div>
   )
@@ -267,7 +285,7 @@ function Deploy() {
       <div className="grid items-center gap-10 lg:grid-cols-[1fr_1.15fr] lg:gap-16">
         <div className="min-w-0">
           <p className="text-sm font-medium text-brand">Deploy</p>
-          <h2 className="mt-3 font-display text-4xl leading-tight tracking-tight sm:text-5xl">Running in one command</h2>
+          <h2 className="mt-3 text-3xl leading-tight font-semibold tracking-[-0.03em] sm:text-4xl">Running in one command</h2>
           <p className="mt-5 text-lg leading-8 text-muted-foreground">
             Start the container, then open the setup link it prints to create the admin account. Add a model key and
             make your first agent.

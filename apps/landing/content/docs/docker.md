@@ -9,6 +9,8 @@ The image contains the `tuttofare` binary with the web app built in, and the pin
 build time so the server never downloads it while running. It listens on port `8080` and keeps everything
 in `/data`.
 
+On Coolify or Dokploy, follow their guides instead: [Coolify](/docs/coolify), [Dokploy](/docs/dokploy).
+
 ## docker run
 
 ```sh
@@ -49,6 +51,20 @@ services:
       TUTTOFARE_ORIGIN: https://agents.example.com
     volumes:
       - tuttofare:/data
+    healthcheck:
+      # The image has no curl: bash asks the health endpoint.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q '"status":"ok"' <&3
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 volumes:
   tuttofare:
 ```
@@ -123,8 +139,10 @@ macOS, run `stat -f %g` instead.
 
 ## Health check
 
-`GET /api/v1/health` answers `{"status":"ok","version":"…"}` after checking the database. Use it for load
-balancer and orchestrator probes.
+`GET /api/v1/health` answers `{"status":"ok","version":"…"}` after checking the database. The image has no
+`curl`, so a Compose `healthcheck` uses bash instead: see
+[Health checks and monitoring](/docs/health-checks) for a ready-made one, Kubernetes probes, and how to
+spot agents that keep crashing.
 
 ## One server per data directory
 

@@ -2,7 +2,7 @@
 title: HTTPS and reverse proxies
 description: "Put Tuttofare behind Caddy or nginx with TLS, and what the proxy has to pass through."
 group: Deploy
-order: 4
+order: 6
 ---
 
 Tuttofare speaks plain HTTP. In production, run it behind a proxy that terminates TLS, and set the origin to

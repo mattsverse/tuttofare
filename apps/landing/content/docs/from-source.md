@@ -2,7 +2,7 @@
 title: Build from source
 description: "Build the single binary yourself, run it as a service, or set up a development checkout."
 group: Deploy
-order: 3
+order: 5
 ---
 
 ## Requirements
