@@ -2,7 +2,7 @@
 title: Computers
 description: "Give an agent a Linux box of its own on Docker or boat.dev, and watch or drive its screen."
 group: Use
-order: 3
+order: 4
 ---
 
 An agent can have one computer. Set it up from the agent's panel. Owners choose which providers the space

@@ -79,7 +79,7 @@ services.
 
 ## The secret key
 
-Secrets, connector credentials and endpoint keys are encrypted with a 32-byte key. Without
+Secrets, connector credentials and secret manager credentials are encrypted with a 32-byte key. Without
 `TUTTOFARE_SECRET_KEY`, the server creates `/data/secret.key` on first start. Either way, **back it up**:
 without it, the encrypted values cannot be read.
 

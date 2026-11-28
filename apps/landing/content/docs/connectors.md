@@ -2,7 +2,7 @@
 title: Connectors
 description: "Give agents tools from MCP servers, with credentials that stay on the server."
 group: Use
-order: 4
+order: 5
 ---
 
 A connector is a remote MCP server (streamable HTTP). An owner adds it once for the space in **Settings →

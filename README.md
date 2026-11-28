@@ -73,7 +73,7 @@ settings. People belong to spaces as an `owner` or a `member`:
   only its SHA-256 is stored) with a role. Someone signed in accepts it with `POST /api/v1/invites/accept`;
   anyone else signs up with it. The setup account gets a space called Personal.
 - Deleting a space needs its agents deleted first, so their processes and computers go with them.
-- Values encrypted with a space bound as associated data (secrets, connector credentials, endpoint keys) use
+- Values encrypted with a space bound as associated data (secrets, connector credentials, secret manager credentials) use
   the space id. The migration to spaces gave each person's personal space their user id, so data from before
   still decrypts.
 
@@ -154,11 +154,22 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   an agent does the same to its sub-agents. Only one level is allowed (`MAX_DEPTH`); the rest walks
   `parent_id`, so deeper trees need no other change.
 - Secrets (`/api/v1/spaces/{space_id}/secrets`, owners only) are per-space environment variables, such as
-  `ANTHROPIC_API_KEY`, given to that space's agents at start. They are encrypted with XChaCha20-Poly1305 under `TUTTOFARE_SECRET_KEY`
-  or `<data-dir>/secret.key` (created on first start; back it up). Values are write-only.
-  `BOAT_API_KEY` and `BOAT_OAUTH` (a boat sign-in's tokens) are the exceptions: they are stored the same
-  way, but managed in Settings → Computers rather than the secrets API, which hides and refuses them, and
-  they are never given to agents (`secrets::SERVER_ONLY`).
+  `ANTHROPIC_API_KEY`, given to that space's agents at start. Agents and routes reach them through
+  `secrets::Secrets`, which reads the space's one source:
+  - **Local** (no `secret_sources` row): the `secrets` table, encrypted with XChaCha20-Poly1305 under
+    `TUTTOFARE_SECRET_KEY` or `<data-dir>/secret.key` (created on first start; back it up). Values are
+    write-only.
+  - **Infisical** (`PUT /api/v1/spaces/{space_id}/secret-source`, `secrets/infisical.rs`): one project,
+    environment and folder, read as a Universal Auth machine identity whose client secret is stored encrypted.
+    Read-only: putting or deleting a secret answers `409 read_only_secret_source`. Connecting checks the
+    settings by reading the folder, deletes the space's local secrets, and restarts its running agents, as
+    disconnecting does. Each launch reads the folder again (the access token is cached in memory); when
+    Infisical cannot be read the agent goes to backoff with the reason rather than starting without its
+    secrets. Names `validate_name` refuses, and values hidden from the identity, are left out and listed as
+    `skipped`. Another manager is another `source::External` variant.
+  `BOAT_API_KEY` and `BOAT_OAUTH` (a boat sign-in's tokens) are the exceptions: they always stay in the
+  `secrets` table (`secrets::local`), managed in Settings → Computers rather than the secrets API, which
+  hides and refuses them, and they are never given to agents (`secrets::SERVER_ONLY`).
 - One server per data directory (`<data-dir>/tuttofare.lock`). Running several servers against one
   Postgres database is not supported yet: each would start every agent.
 
@@ -170,13 +181,15 @@ Agents pick a model as `provider/model` from `GET /api/v1/providers` (`apps/serv
 
 - **Built-in:** pi's API-key providers, pinned per pi release in `runtime/catalog.rs` (variable, name, pi
   provider ids; OAuth-only and multi-variable providers are left out). Connecting one stores the key as the
-  space's secret of that name, such as `ANTHROPIC_API_KEY`. Models come from pi itself: one throwaway
+  space's secret of that name, such as `ANTHROPIC_API_KEY` (with Infisical, the secret is added there). Models come from pi itself: one throwaway
   `pi --mode rpc` with placeholder keys answers `get_available_models` offline, cached per server run.
-- **OpenAI-compatible endpoints** (`/api/v1/custom-providers`): name, id, base URL, optional encrypted key
-  and a model list (`probe` reads `GET {base_url}/models`). At launch every endpoint of the space is written
+- **OpenAI-compatible endpoints** (`/api/v1/custom-providers`): name, id, base URL, optionally the name of
+  the space's secret that holds the key (`api_key_secret`, so it comes from the space's secret source), and
+  a model list (`probe` reads `GET {base_url}/models`). At launch every endpoint of the space is written
   to the agent's `~/.pi/agent/models.json` (Tuttofare owns that file); keys go in as
   `TUTTOFARE_PROVIDER_KEY_<ID>` variables, and keyless endpoints get the placeholder `not-needed`, since pi
-  requires one.
+  requires one. An agent on an endpoint whose key secret is missing does not start (backoff with the reason);
+  other endpoints in its `models.json` get the placeholder.
 - Creating or switching an agent to a built-in provider without its key, or to an unknown provider, is
   refused. Endpoints in use cannot be deleted; editing one restarts its running agents.
 

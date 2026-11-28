@@ -10,7 +10,7 @@ order: 10
 1. **The database**: the SQLite file or your Postgres database.
 2. **The data directory**: agents' working directories and conversation history.
 3. **The secret key**: `secret.key` in the data directory, or wherever you keep `TUTTOFARE_SECRET_KEY`.
-   Without it, every secret, connector credential and endpoint key is unreadable.
+   Without it, every secret, connector credential and secret manager credential is unreadable.
 
 Agents' computers are separate: Docker computers keep `/root` in a volume named
 `tuttofare-computer-<id>-home`; boat.dev keeps a stopped sandbox's disk as a snapshot.

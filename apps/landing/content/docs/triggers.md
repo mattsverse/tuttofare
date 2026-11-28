@@ -2,7 +2,7 @@
 title: Schedules and webhooks
 description: "Start an agent's work without a person, on a cron schedule, from a webhook, or when something changes."
 group: Use
-order: 6
+order: 7
 ---
 
 Triggers message an agent as a normal prompt, which is queued while the agent is busy. Each message starts

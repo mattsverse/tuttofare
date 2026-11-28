@@ -28,7 +28,7 @@ column.
 - **`TUTTOFARE_DATA_DIR`**: agents' files and history (`agents/<id>/`), the lock file and, unless set by
   variable, the secret key.
 - **`TUTTOFARE_SECRET_KEY`**: 32 bytes, base64 (`openssl rand -base64 32`). Encrypts secrets, connector
-  credentials and endpoint keys. Without it the server creates `secret.key` on first start.
+  credentials and secret manager credentials. Without it the server creates `secret.key` on first start.
 - **`TUTTOFARE_CONNECTOR_CATALOG`**: the URL of the connector catalog's `index.json`. An empty value turns
   the catalog off.
 - **`RUST_LOG`**: log filter, for example `info,tower_http=debug`.
