@@ -73,7 +73,24 @@ pub struct AgentStatus {
     /// The person in control of the agent's computer screen, if anyone. Shown on the agent that
     /// owns the computer; its sub-agents share that control.
     pub control: Option<ComputerControl>,
+    /// Skills the agent wrote up from what a person showed it (Teach), oldest first, for a person
+    /// to edit and save, or discard. Not kept across server restarts.
+    pub skill_drafts: Vec<SkillDraft>,
 }
+
+/// A skill the agent proposes with `propose_skill`: nothing is saved until a person saves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct SkillDraft {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    /// In epoch milliseconds.
+    pub created_at: i64,
+}
+
+/// The most drafts an agent keeps; a new one beyond it drops the oldest.
+const MAX_SKILL_DRAFTS: usize = 5;
 
 impl Default for AgentStatus {
     fn default() -> Self {
@@ -85,6 +102,7 @@ impl Default for AgentStatus {
             pending_input: Vec::new(),
             settled_at: None,
             control: None,
+            skill_drafts: Vec::new(),
         }
     }
 }
@@ -700,6 +718,69 @@ impl Supervisor {
     }
 
     /// The request `request_id` waits no more.
+    /// Shows the agent's draft of a skill to people, replacing an earlier draft of the same name.
+    pub(crate) fn add_skill_draft(&self, id: &str, draft: SkillDraft) {
+        self.handle(id).update(|status| {
+            status.skill_drafts.retain(|other| other.name != draft.name);
+            status.skill_drafts.push(draft);
+            let extra = status.skill_drafts.len().saturating_sub(MAX_SKILL_DRAFTS);
+            status.skill_drafts.drain(..extra);
+        });
+    }
+
+    /// Removes the agent's draft `draft_id` and returns it, if it is still there.
+    pub(crate) fn take_skill_draft(&self, id: &str, draft_id: &str) -> Option<SkillDraft> {
+        let handle = lock(&self.inner.handles).get(id).cloned()?;
+        let mut taken = None;
+        handle.update(|status| {
+            if let Some(index) = status
+                .skill_drafts
+                .iter()
+                .position(|draft| draft.id == draft_id)
+            {
+                taken = Some(status.skill_drafts.remove(index));
+            }
+        });
+        taken
+    }
+
+    /// Puts back a draft taken with [`Self::take_skill_draft`] that could not be saved, in its place
+    /// by age, unless a newer draft of the same name replaced it meanwhile.
+    pub(crate) fn restore_skill_draft(&self, id: &str, draft: SkillDraft) {
+        self.handle(id).update(|status| {
+            if status
+                .skill_drafts
+                .iter()
+                .any(|other| other.name == draft.name)
+            {
+                return;
+            }
+            let index = status
+                .skill_drafts
+                .iter()
+                .position(|other| other.created_at > draft.created_at)
+                .unwrap_or(status.skill_drafts.len());
+            status.skill_drafts.insert(index, draft);
+            // Another may have taken its place meanwhile: the oldest beyond the cap go.
+            let extra = status.skill_drafts.len().saturating_sub(MAX_SKILL_DRAFTS);
+            status.skill_drafts.drain(..extra);
+        });
+    }
+
+    /// Removes the agent's draft `draft_id`. False when it was not there.
+    pub(crate) fn drop_skill_draft(&self, id: &str, draft_id: &str) -> bool {
+        let Some(handle) = lock(&self.inner.handles).get(id).cloned() else {
+            return false;
+        };
+        let mut dropped = false;
+        handle.update(|status| {
+            let before = status.skill_drafts.len();
+            status.skill_drafts.retain(|draft| draft.id != draft_id);
+            dropped = status.skill_drafts.len() != before;
+        });
+        dropped
+    }
+
     pub(crate) fn drop_input(&self, id: &str, request_id: &str) {
         self.handle(id).drop_input(request_id);
     }
@@ -1426,8 +1507,8 @@ impl Inner {
     /// Writes the pi extensions Tuttofare owns. Each is written only for the agents that get its
     /// tools: `ask_user` (behind `pending_input`) and the self-management tools for agents a
     /// person made, the sub-agent tools for agents that may have sub-agents, `message_parent` for
-    /// sub-agents (who ask their parent rather than the person), and the computer tools for trees
-    /// with a computer.
+    /// sub-agents (who ask their parent rather than the person), the computer tools for trees
+    /// with a computer, and `propose_skill` for agents a person can teach on their screen.
     async fn write_extensions(
         &self,
         dir: &Path,
@@ -1452,6 +1533,8 @@ impl Inner {
                 .has_screen_tools(&place.root_id)
                 .await
                 .map_err(|e| e.to_string())?;
+        let teachable =
+            top_level && has_screen_tools && sees_images(&self.runtime, &agent.model).await;
         let owned = [
             ("tuttofare-ask-user.ts", ASK_USER_EXTENSION, top_level),
             ("tuttofare-tools.ts", tools::EXTENSION, top_level),
@@ -1477,6 +1560,7 @@ impl Inner {
                 computers::TAKEOVER_EXTENSION,
                 top_level && has_screen,
             ),
+            ("tuttofare-teach.ts", computers::TEACH_EXTENSION, teachable),
         ];
         for (file, source, wanted) in owned {
             let path = dir.join(file);

@@ -28,6 +28,7 @@ Adding or removing a computer restarts a running agent, so its tools change.
 | `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_tabs`, `browser_wait`, `browser_dialog`, `browser_screenshot` | Drive the Chromium on the computer's screen from the page's accessibility snapshot, where elements carry refs like `e12`. You can watch it, and take over the same window. Sign-ins are kept. Docker's `tuttofare-desktop` computers only, for now. |
 | `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_key`, `desktop_scroll`, `desktop_drag` | Use the whole screen by screenshots (at most 1280 pixels wide) and coordinates, for other programs, dialogs and file pickers. Only for models that can see images. |
 | `request_takeover` | Asks a person to take over the screen for what only they can do, such as a sign-in, a captcha or a one-time code. Waits up to an hour. Only for agents you made whose computer has a screen. |
+| `propose_skill` | After you show the agent a task (see [Teach](#teach)), it writes the task up as a draft skill for you to edit and save. |
 
 ## Screen
 
@@ -46,6 +47,29 @@ another way.
 On Docker, the server drops input from anyone without control. boat.dev's viewer has no view-only mode, so
 the page covers it until you take control. That prevents slips, but it does not stop a member who means to
 get around it.
+
+## Teach
+
+Show the agent how you do a task, and it learns it as a [skill](/docs/skills). Open the screen and choose
+**Teach**, say what the task achieves, and do it. Teach needs a `tuttofare-desktop` computer on Docker, an
+agent you made that is running, and a model that can see images.
+
+While you record, the screen, your clicks, your keys and the windows you use are recorded. **Pause** stops
+the recording for a moment: nothing you do and nothing on screen meanwhile is kept. What you type into a password, one-time-code or card field of the agent's
+browser is left out; for other secrets, use **Type unrecorded**, which types the text for you where the
+focus is. The agent sees ‹protected› or ‹redacted› in their place. Frames taken afterwards have that
+field blacked out wherever it has moved, or are left out when it cannot be found. Teach is made for tasks in the
+agent's browser: typing anywhere else, in a terminal for example, is treated as a secret, and no frames
+are kept from then on. This is best effort: anything visible on screen, such as a code shown in an
+email, appears in the frames, so pause first.
+
+**Stop and send** hands the computer back and sends the agent the log of what you did, with up to 30
+frames from the recording. Nothing of the recording stays on the computer. The agent answers in the
+conversation with a draft skill, written by what is on screen rather than by coordinates, with
+`{{placeholders}}` for values that change. Edit it, then **Save skill**: it is saved as yours and turned on
+for the agent. **Test** asks the agent to do the task with it, and **Add to routine** runs it on a
+schedule. Discarding the recording, handing the computer back or closing the screen while recording
+throws the recording away.
 
 ## Docker
 

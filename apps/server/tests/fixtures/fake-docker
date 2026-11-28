@@ -6,7 +6,8 @@
 # `build` makes one. In containers of a tuttofare-desktop image, `tuttofare-screen` echoes its
 # input back, standing in for the VNC server, and `tuttofare-drive` logs each action to
 # $FAKE_DOCKER_STATE/drive and answers it: screenshots with a tiny image, actions on the ref "gone"
-# with a failure, anything else with "Done.".
+# with a failure, the end of a Teach recording with a short log and one frame, anything else with
+# "Done.".
 
 state=${FAKE_DOCKER_STATE:?}
 containers="$state/containers"
@@ -110,6 +111,7 @@ case "$command" in
       case "$2" in
         *screenshot*) printf '{"ok":true,"text":"A screenshot.","image":{"data":"aGk=","mime":"image/jpeg","width":1280,"height":800}}' ;;
         *'"gone"'*) printf '{"ok":false,"error":"No element has the ref gone now."}' ;;
+        *record_stop*) printf '{"ok":true,"text":"[00:01] left click at (10, 20) in \\"Invoices\\" on button \\"New\\" [frame 1]\\n[00:03] typed \\u2039protected\\u203a","frames":[{"data":"aGk=","mime":"image/jpeg"}]}' ;;
         *) printf '{"ok":true,"text":"Done."}' ;;
       esac
       exit 0

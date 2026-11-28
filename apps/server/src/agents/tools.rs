@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::subagents::{self, Place, SpawnParams};
-use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, InputRequest, Supervisor};
+use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, InputRequest, SkillDraft, Supervisor};
 use crate::computers::{Computers, TakeoverOutcome};
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
@@ -118,6 +118,12 @@ enum Call {
     },
     DeleteSkill {
         name: String,
+    },
+    /// A skill written up from what a person showed the agent, for them to edit and save.
+    ProposeSkill {
+        name: String,
+        description: String,
+        body: String,
     },
     /// From the skills extension, before pi loads a skill: may the agent use it?
     RequestSkillUse {
@@ -484,6 +490,11 @@ async fn dispatch(
         | Call::SaveSkill { .. }
         | Call::DeleteSkill { .. }
         | Call::RequestSkillUse { .. }) => dispatch_skill(agents, &agent, call).await,
+        Call::ProposeSkill {
+            name,
+            description,
+            body,
+        } => propose_skill(agents, &agent, &name, &description, &body).await,
         call @ (Call::SpawnSubagent(_)
         | Call::ListSubagents {}
         | Call::MessageSubagent { .. }
@@ -629,6 +640,38 @@ async fn dispatch_skill(agents: &Supervisor, agent: &AgentRecord, call: Call) ->
         Call::RequestSkillUse { name } => request_skill_use(agents, agent, &name).await,
         _ => Err(ApiError::internal("not a skill tool")),
     }
+}
+
+/// Shows a skill the agent wrote up from a demonstration as a draft, for a person to edit and
+/// save (`saveSkillDraft`) or discard. Nothing is saved here.
+async fn propose_skill(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> ApiResult<Value> {
+    let fields = SkillFields::new(name, description, body)?;
+    let taken = skills::get_by_name(agents.db(), &agent.space_id, &fields.name)
+        .await?
+        .is_some();
+    agents.add_skill_draft(
+        &agent.id,
+        SkillDraft {
+            id: uuid::Uuid::now_v7().to_string(),
+            name: fields.name,
+            description: fields.description,
+            body: fields.body,
+            created_at: now_millis(),
+        },
+    );
+    let mut note = "The person sees your draft. They may edit it, then save or discard it; \
+                    nothing is saved until they do. Do not save it yourself."
+        .to_owned();
+    if taken {
+        note.push_str(" A skill of that name exists: they must rename the draft to save it.");
+    }
+    Ok(json!({"proposed": true, "note": note}))
 }
 
 /// Whether the agent may use the skill `name` now: at once when it is always allowed, else once a

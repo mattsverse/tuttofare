@@ -42,12 +42,15 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(open_computer_desktop))
         .routes(routes!(take_computer_control))
         .routes(routes!(release_computer_control))
+        .merge(super::teach::router())
 }
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct ComputerResponse {
     /// `null` when the agent has no computer.
     pub computer: Option<Computer>,
+    /// Whether a person can teach the agent a task on this screen (`startTeach`).
+    pub teach: super::teach::TeachAvailability,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -343,9 +346,16 @@ async fn get_computer(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ComputerResponse>> {
     let agent = agents::get_for(&state.db, &current, &id).await?;
-    Ok(Json(ComputerResponse {
-        computer: state.computers.get(&agent.id).await?,
-    }))
+    let computer = state.computers.get(&agent.id).await?;
+    let teach = if computer.is_some() {
+        super::teach::availability(&state, &agent).await?
+    } else {
+        super::teach::TeachAvailability {
+            available: false,
+            reason: Some("Give the agent a computer first.".into()),
+        }
+    };
+    Ok(Json(ComputerResponse { computer, teach }))
 }
 
 /// Gives the agent a Linux computer. It starts asleep and wakes when first used. A running agent
@@ -596,7 +606,16 @@ async fn take_computer_control(
                 "You no longer have control of this computer.".into(),
             ));
         }
-        return controls.holder(&owner).map(Json).ok_or_else(|| {
+        let holder = controls.holder(&owner);
+        // The page renews control while it is open: so does it the recording, if one runs.
+        if let Some(teach) = holder
+            .as_ref()
+            .and_then(|control| control.teach.as_ref())
+            .filter(|teach| !teach.stopping)
+        {
+            state.computers.renew_recording(&owner, &teach.id);
+        }
+        return holder.map(Json).ok_or_else(|| {
             ApiError::Conflict(
                 "control_lapsed",
                 "You no longer have control of this computer.".into(),

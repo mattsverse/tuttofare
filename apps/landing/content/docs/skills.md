@@ -32,6 +32,11 @@ wants to save. An agent can change or delete only the skills it saved. Skills pe
 saved, are theirs. A skill an agent saves joins the space's library, so people can review it, edit it, or switch it on
 for other agents. Sub-agents get the skills of the agent that started them, and cannot save any.
 
+## Teach a task by showing it
+
+On a computer with a screen, you can also show the agent a task and have it write the skill: see
+[Teach](/docs/computers#teach). Its draft waits in the conversation until you save or discard it.
+
 ## Confirming each use
 
 Before an agent loads a skill, it asks in its conversation, and its run waits for an answer:

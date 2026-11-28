@@ -521,6 +521,33 @@ pub async fn deliver(
     deliver_as(db, agents, agent_id, message, wait, Streaming::FollowUp).await
 }
 
+/// [`deliver`] with images (pi's `ImageContent`), for a demonstration the agent should look at.
+pub async fn deliver_with_images(
+    db: &Db,
+    agents: &Supervisor,
+    agent_id: &str,
+    message: &str,
+    images: &[serde_json::Value],
+    wait: Duration,
+) -> Delivery {
+    match agents::get(db, agent_id).await {
+        Ok(Some(agent)) if agent.desired_state == DesiredState::Running => {}
+        Ok(_) => return Delivery::AgentStopped,
+        Err(error) => return Delivery::Failed(error.to_string()),
+    }
+    let Some(process) = agents.wait_running(agent_id, wait).await else {
+        return Delivery::NotReady;
+    };
+    match process
+        .prompt_with_images(message, images, Streaming::FollowUp)
+        .await
+    {
+        Ok(Disposition::Queued) => Delivery::Queued,
+        Ok(_) => Delivery::Delivered,
+        Err(error) => Delivery::Failed(error.to_string()),
+    }
+}
+
 /// [`deliver`], queued as `streaming` says while the agent is busy.
 pub async fn deliver_as(
     db: &Db,

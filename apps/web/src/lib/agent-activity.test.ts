@@ -7,6 +7,7 @@ const status = (patch: Partial<AgentStatus> = {}): AgentStatus => ({
   busy: false,
   restarts: 0,
   pending_input: [],
+  skill_drafts: [],
   ...patch,
 })
 

@@ -6,6 +6,7 @@ import {
   problemMessage,
   releaseComputerControl,
   type ScreenKind,
+  type TeachAvailability,
   takeComputerControl,
   wakeComputer,
 } from '@tuttofare/api'
@@ -17,6 +18,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { TeachBar, TeachButton } from '@/components/TeachBar'
 import { queryClient } from '@/lib/query'
 import { useCurrentUser } from '@/lib/session'
 import { cn } from '@/lib/utils'
@@ -45,6 +47,8 @@ export interface ComputerScreenProps {
   open: boolean
   /** Take control as soon as the screen shows, as when answering the agent's request. */
   takeOnOpen: boolean
+  /** Whether the person can teach the agent here (`computer.teach`). */
+  teach: TeachAvailability | undefined
   onOpenChange: (open: boolean) => void
 }
 
@@ -61,6 +65,7 @@ export function ComputerScreen({ open, onOpenChange, ...props }: ComputerScreenP
   const me = useCurrentUser()
   const mine = props.control != null && props.control.user_id === me?.id
   const close = (next: boolean) => {
+    if (!next && mine && props.control?.teach && !confirm('Close the screen and discard the recording?')) return
     // Closing the screen hands control back, so the agent does not wait for the lease to run out.
     if (!next && mine) void releaseComputerControl({ path: { id: props.agentId }, body: {} })
     onOpenChange(next)
@@ -203,9 +208,24 @@ function ControlActions({
 }
 
 function controlStatus(control: ReturnType<typeof useScreenControl>) {
+  if (control.other?.teach) return `${control.other.user_name} is showing the agent a task. You are watching.`
   if (control.mine) return 'You have control: your keyboard and mouse go to the computer, and the agent waits.'
   if (control.other) return `${control.other.user_name} has control. You are watching.`
   return 'Watching. Take control to use the keyboard and mouse.'
+}
+
+/**
+ * Whether this person's keyboard and mouse reach the screen: they have control and it is shown.
+ * While a Teach recording starts, the screen stays view-only: what is done before it records would
+ * be lost.
+ */
+function takesInput(control: ReturnType<typeof useScreenControl>, connection: Connection, holder: ComputerControl | null | undefined) {
+  return control.mine && connection.state === 'connected' && holder?.teach?.starting !== true
+}
+
+function screenStatus(connection: Connection, control: ReturnType<typeof useScreenControl>) {
+  if (connection.state === 'connecting') return 'Connecting…'
+  return connection.state === 'connected' ? controlStatus(control) : 'Disconnected'
 }
 
 /** Takes control once, when the screen first shows, if asked to and nobody has it. */
@@ -218,8 +238,10 @@ function useTakeOnOpen(take: boolean, ready: boolean, control: ReturnType<typeof
   }, [take, ready, control])
 }
 
-function ScreenView({ agentId, agentName, control: holder, takeoverPending, takeOnOpen, onReconnect, onClose }: ViewProps) {
+function ScreenView({ agentId, agentName, control: holder, takeoverPending, takeOnOpen, teach, onReconnect, onClose }: ViewProps) {
   const frame = useRef<HTMLDivElement>(null)
+  // The Teach bar: asking for the outcome, then the recording (`holder.teach`).
+  const [teachOpen, setTeachOpen] = useState(false)
   const screen = useRef<HTMLDivElement>(null)
   const rfb = useRef<RFB | null>(null)
   const [connection, setConnection] = useState<Connection>({ state: 'connecting' })
@@ -267,7 +289,8 @@ function ScreenView({ agentId, agentName, control: holder, takeoverPending, take
   }, [agentId])
 
   // The server drops input from anyone without control; the viewer stops sending it too.
-  const mine = control.mine && connection.state === 'connected'
+  const mine = takesInput(control, connection, holder)
+  const recording = control.mine && holder?.teach != null
   useEffect(() => {
     if (!rfb.current) return
     rfb.current.viewOnly = !mine
@@ -279,16 +302,13 @@ function ScreenView({ agentId, agentName, control: holder, takeoverPending, take
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
         <div className="min-w-0 flex-1">
           <SheetTitle className="truncate text-sm font-medium">{agentName}’s computer</SheetTitle>
-          <p className="truncate text-xs text-muted-foreground">
-            {connection.state === 'connecting'
-              ? 'Connecting…'
-              : connection.state === 'connected'
-                ? controlStatus(control)
-                : 'Disconnected'}
-          </p>
+          <p className="truncate text-xs text-muted-foreground">{screenStatus(connection, control)}</p>
         </div>
-        {connection.state === 'connected' && (
-          <ControlActions control={control} takeoverPending={takeoverPending} />
+        {connection.state === 'connected' && !recording && (
+          <>
+            {!teachOpen && !control.other && <TeachButton teach={teach} onClick={() => setTeachOpen(true)} />}
+            <ControlActions control={control} takeoverPending={takeoverPending} />
+          </>
         )}
         {connection.state === 'closed' && (
           <Button size="sm" variant="outline" onClick={onReconnect}>
@@ -309,6 +329,9 @@ function ScreenView({ agentId, agentName, control: holder, takeoverPending, take
           <XIcon />
         </Button>
       </div>
+      {connection.state === 'connected' && (teachOpen || recording) && (
+        <TeachBar agentId={agentId} agentName={agentName} holder={control.mine ? holder : null} onCancel={() => setTeachOpen(false)} />
+      )}
       <div
         ref={frame}
         className={cn('relative min-h-0 flex-1 bg-neutral-950', mine && 'outline-2 -outline-offset-2 outline-primary')}

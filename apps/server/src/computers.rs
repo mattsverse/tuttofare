@@ -18,6 +18,7 @@ mod docker;
 pub mod provider;
 mod rfb;
 mod routes;
+mod teach;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +33,9 @@ pub use boat::oauth::{
     CALLBACK_PATH as BOAT_CALLBACK_PATH, Callback as BoatCallback, Client as BoatClient,
     TOKENS_SECRET as BOAT_TOKENS_SECRET,
 };
-pub use control::{ComputerControl, ControlChange, Controls, TakeoverOutcome};
+pub use control::{
+    ComputerControl, ControlChange, Controls, TakeoverOutcome, TeachRefused, TeachSession,
+};
 pub use provider::{
     Attached, ComputerProviderInfo, ComputerProviderKind, Connection, Credentials, Providers,
     ScreenKind,
@@ -55,6 +58,8 @@ pub const SCREEN_EXTENSION: &str = include_str!("computers/screen.ts");
 /// The pi extension with `request_takeover`. Written to the extensions of agents a person made
 /// whose computer has a screen.
 pub const TAKEOVER_EXTENSION: &str = include_str!("computers/takeover.ts");
+/// The pi extension with `propose_skill`, for agents a person can teach on their screen.
+pub const TEACH_EXTENSION: &str = include_str!("computers/teach.ts");
 
 pub const DEFAULT_AUTO_SLEEP_MINUTES: i64 = 15;
 const MAX_AUTO_SLEEP_MINUTES: i64 = 7 * 24 * 60;
@@ -75,6 +80,8 @@ const DRIVE_COMMAND: &str = "tuttofare-drive";
 const DRIVE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Screenshots come back as base64 in the answer.
 const DRIVE_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+/// The most a stopped Teach recording may print: its log and up to 30 frames.
+const TEACH_OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Runs `$2` with bash (or sh) under coreutils `timeout` of `$1` seconds, when the box has them.
 const RUN_SCRIPT: &str = r#"shell=sh
@@ -242,6 +249,8 @@ struct Slot {
     running: AtomicUsize,
     /// Held by the agent's screen action that has its turn.
     screen: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a Teach session's state changes together in the box and here (a pause).
+    teach: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The turn of one screen action on a computer; the next waits until it is dropped.
@@ -830,6 +839,21 @@ impl Computers {
         })
     }
 
+    /// Waits for the turn to change a Teach session's state on the agent's computer, so the box's
+    /// recorder and the session shown change in the same order. Apart from screen actions' turns,
+    /// which wait for control the person teaching holds.
+    ///
+    /// # Errors
+    ///
+    /// When the agent has no computer.
+    pub async fn teach_turn(&self, agent_id: &str) -> ApiResult<ScreenTurn> {
+        let row = self.require(agent_id).await?;
+        let teach = Arc::clone(&self.slot(&row.id).teach);
+        Ok(ScreenTurn {
+            _turn: teach.lock_owned().await,
+        })
+    }
+
     /// Runs one screen action (`tuttofare-drive`) in the box, waking it first, and returns its
     /// answer: `{"ok": true, "text": …, "image"?: {…}}` or `{"ok": false, "error": …}`.
     ///
@@ -841,6 +865,28 @@ impl Computers {
         agent_id: &str,
         action: &serde_json::Value,
     ) -> ApiResult<serde_json::Value> {
+        self.drive_up_to(agent_id, action, DRIVE_OUTPUT_LIMIT).await
+    }
+
+    /// [`Self::drive`] for the end of a Teach recording, which prints its frames.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::drive`].
+    pub async fn drive_recording(
+        &self,
+        agent_id: &str,
+        action: &serde_json::Value,
+    ) -> ApiResult<serde_json::Value> {
+        self.drive_up_to(agent_id, action, TEACH_OUTPUT_LIMIT).await
+    }
+
+    async fn drive_up_to(
+        &self,
+        agent_id: &str,
+        action: &serde_json::Value,
+        output_limit: usize,
+    ) -> ApiResult<serde_json::Value> {
         let output = self
             .exec(
                 agent_id,
@@ -848,7 +894,7 @@ impl Computers {
                     argv: vec![DRIVE_COMMAND.to_owned(), action.to_string()],
                     stdin: None,
                     timeout: DRIVE_TIMEOUT,
-                    output_limit: DRIVE_OUTPUT_LIMIT,
+                    output_limit,
                 },
             )
             .await?;
@@ -878,6 +924,63 @@ impl Computers {
                 stderr.trim()
             ))
         })
+    }
+
+    /// Throws away the recording of each Teach session whose control ended before it stopped: the
+    /// person handed back, closed the screen or went idle, or the computer went away.
+    pub fn spawn_teach_janitor(&self) {
+        let computers = self.clone();
+        let mut changes = self.inner.controls.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let (owner, recording) = match changes.recv().await {
+                    Ok(ControlChange {
+                        agent_id,
+                        abandoned_teach: Some(recording),
+                        ..
+                    }) => (agent_id, recording),
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "missed changes of control; recordings may linger");
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let computers = computers.clone();
+                tokio::spawn(async move {
+                    computers.discard_recording(&owner, &recording).await;
+                });
+            }
+        });
+    }
+
+    /// Stops the Teach recording `recording` on the agent's computer, if it runs, and deletes what it
+    /// kept. Another recording is left alone.
+    pub async fn discard_recording(&self, agent_id: &str, recording: &str) {
+        let action = serde_json::json!({"action": "record_discard", "params": {"id": recording}});
+        let error = match self.drive(agent_id, &action).await {
+            Ok(answer) if answer.get("ok") == Some(&serde_json::Value::Bool(true)) => return,
+            Ok(answer) => answer
+                .get("error")
+                .map_or_else(String::new, ToString::to_string),
+            Err(error) => error.to_string(),
+        };
+        tracing::warn!(agent = %agent_id, %error, "could not discard a recording");
+    }
+
+    /// Keeps the Teach recording `recording` alive in the box: without renewals the recorder throws
+    /// it away by itself, as after a restart of Tuttofare.
+    pub fn renew_recording(&self, agent_id: &str, recording: &str) {
+        let computers = self.clone();
+        let (agent_id, action) = (
+            agent_id.to_owned(),
+            serde_json::json!({"action": "record_lease", "params": {"id": recording}}),
+        );
+        tokio::spawn(async move {
+            if let Err(error) = computers.drive(&agent_id, &action).await {
+                tracing::debug!(agent = %agent_id, %error, "could not renew a recording");
+            }
+        });
     }
 
     /// Runs a shell command in the box (bash when it has it), waking it first.
@@ -984,6 +1087,7 @@ impl Computers {
     /// of the server.
     pub fn spawn_sweeper(&self) {
         self.inner.controls.spawn_sweeper();
+        self.spawn_teach_janitor();
         let computers = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SWEEP_EVERY);

@@ -55,6 +55,7 @@ import {
   TraceLine,
   TraceTitle,
 } from '@/components/ui/trace'
+import { SkillDrafts } from '@/components/SkillDrafts'
 import { SubagentNoteCard } from '@/components/Subagents'
 import { cn } from '@/lib/utils'
 import { SpaceLink } from '@/components/SpaceLink'
@@ -111,7 +112,7 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
       {/* The scroller mounts with the first message, not around this placeholder: it counts its
           children, and a placeholder swapped for the whole history reads as new messages arriving,
           which pins the view to the first user message instead of the end. */}
-      {chat.messages.length === 0 && questions.length === 0 && !working ? (
+      {chat.messages.length === 0 && questions.length === 0 && agent.status.skill_drafts.length === 0 && !working ? (
         <div className="m-auto grid max-w-md justify-items-center gap-2 p-4 text-center">
           <AgentAvatar avatar={agent.avatar} className="size-16" />
           <p className="font-medium">{agent.name}</p>
@@ -157,6 +158,7 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
                     </MessageScrollerItem>
                   ) : null,
                 )}
+                <SkillDrafts agent={agent} onSend={(text) => void chat.sendMessage(text)} />
                 {working && !runWorking && (
                   <MessageScrollerItem>
                     <Marker role="status">

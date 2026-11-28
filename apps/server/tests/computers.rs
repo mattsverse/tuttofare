@@ -88,7 +88,7 @@ async fn wakes_and_sleeps() {
     let agent = app.create_agent().await;
     let path = format!("/api/v1/agents/{agent}/computer");
     let (_, none) = app.call("GET", &path, None).await;
-    assert_eq!(none, json!({"computer": null}));
+    assert_eq!(none["computer"], Value::Null);
 
     let computer = give_computer(&app, &agent, json!({"provider": "docker"})).await;
     assert_eq!(computer["state"], "asleep");
@@ -149,7 +149,7 @@ async fn wakes_and_sleeps() {
             .any(|line| line == &format!("volume rm {name}-home"))
     );
     let (_, none) = app.call("GET", &path, None).await;
-    assert_eq!(none, json!({"computer": null}));
+    assert_eq!(none["computer"], Value::Null);
 }
 
 #[tokio::test]
@@ -393,6 +393,7 @@ async fn shows_the_desktop_screen() {
         [
             "Dockerfile",
             "drive.mjs",
+            "record.mjs",
             "tuttofare-desktop",
             "tuttofare-screen"
         ]

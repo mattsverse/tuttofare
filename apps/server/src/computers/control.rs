@@ -36,6 +36,33 @@ pub struct ComputerControl {
     pub user_name: String,
     /// When they took control, in epoch milliseconds.
     pub since: i64,
+    /// The task they are showing the agent, while they record it (Teach).
+    pub teach: Option<TeachSession>,
+}
+
+/// A person records how they do a task, for the agent to write it up as a skill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TeachSession {
+    /// Names the recording, so commands for an old one (in the box, or from a page) never reach a
+    /// newer one.
+    pub id: String,
+    /// What the task achieves, in the person's words.
+    pub outcome: String,
+    /// True while the recording is paused.
+    pub paused: bool,
+    /// True until the recorder in the box records: nothing done before would be kept.
+    pub starting: bool,
+    /// True once the person stopped it, while the recording ends and reaches the agent.
+    pub stopping: bool,
+}
+
+/// Why a Teach session could not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TeachRefused {
+    /// The person does not have control of the computer.
+    NotInControl,
+    /// They are already recording.
+    AlreadyTeaching,
 }
 
 /// Control of the computer owned by `agent_id` changed: `control` is who has it now, if anyone.
@@ -43,6 +70,9 @@ pub struct ComputerControl {
 pub struct ControlChange {
     pub agent_id: String,
     pub control: Option<ComputerControl>,
+    /// Control ended during a Teach session that did not finish: the id of its recording, which is
+    /// to be thrown away.
+    pub abandoned_teach: Option<String>,
 }
 
 /// How an agent's request for a person ended.
@@ -214,6 +244,7 @@ impl Controls {
             user_id: user.id.clone(),
             user_name: user.name.clone(),
             since: now_millis(),
+            teach: None,
         };
         state.held.insert(
             owner.to_owned(),
@@ -224,8 +255,195 @@ impl Controls {
             },
         );
         drop(state);
-        self.publish(owner, Some(control.clone()));
+        self.publish(owner, Some(control.clone()), None);
         Ok(control)
+    }
+
+    /// `user_id`, in control, starts recording how they do `outcome`. Returns control as it is now,
+    /// with the new session and its recording's id.
+    ///
+    /// # Errors
+    ///
+    /// When they do not have control, or a session is under way (stopping included).
+    pub fn start_teach(
+        &self,
+        owner: &str,
+        user_id: &str,
+        outcome: String,
+    ) -> Result<ComputerControl, TeachRefused> {
+        let mut state = lock(&self.state);
+        let held = state
+            .held
+            .get_mut(owner)
+            .filter(|held| held.control.user_id == user_id)
+            .ok_or(TeachRefused::NotInControl)?;
+        if held.control.teach.is_some() {
+            return Err(TeachRefused::AlreadyTeaching);
+        }
+        held.control.teach = Some(TeachSession {
+            id: uuid::Uuid::now_v7().to_string(),
+            outcome,
+            paused: false,
+            starting: true,
+            stopping: false,
+        });
+        held.active = Instant::now();
+        let control = held.control.clone();
+        drop(state);
+        self.publish(owner, Some(control.clone()), None);
+        Ok(control)
+    }
+
+    /// `user_id`'s session, while they record (not while it starts, nor once they stopped).
+    #[must_use]
+    pub fn recording(&self, owner: &str, user_id: &str) -> Option<TeachSession> {
+        lock(&self.state)
+            .held
+            .get(owner)
+            .filter(|held| held.control.user_id == user_id)
+            .and_then(|held| held.control.teach.clone())
+            .filter(|teach| !teach.starting && !teach.stopping)
+    }
+
+    /// The recorder of `user_id`'s session `id` records now. False when the session is gone.
+    #[must_use]
+    pub fn started_teach(&self, owner: &str, user_id: &str, id: &str) -> bool {
+        let mut state = lock(&self.state);
+        let Some(held) = state
+            .held
+            .get_mut(owner)
+            .filter(|held| held.control.user_id == user_id)
+        else {
+            return false;
+        };
+        let Some(teach) = held
+            .control
+            .teach
+            .as_mut()
+            .filter(|teach| teach.id == id && teach.starting)
+        else {
+            return false;
+        };
+        teach.starting = false;
+        let control = held.control.clone();
+        drop(state);
+        self.publish(owner, Some(control), None);
+        true
+    }
+
+    /// Changes `user_id`'s session `id` while they record. False when it is not recording.
+    fn change_teach(
+        &self,
+        owner: &str,
+        user_id: &str,
+        id: &str,
+        change: impl FnOnce(&mut TeachSession),
+    ) -> bool {
+        let mut state = lock(&self.state);
+        let Some(held) = state
+            .held
+            .get_mut(owner)
+            .filter(|held| held.control.user_id == user_id)
+        else {
+            return false;
+        };
+        let Some(teach) = held
+            .control
+            .teach
+            .as_mut()
+            .filter(|teach| teach.id == id && !teach.starting && !teach.stopping)
+        else {
+            return false;
+        };
+        change(teach);
+        held.active = Instant::now();
+        let control = held.control.clone();
+        drop(state);
+        self.publish(owner, Some(control), None);
+        true
+    }
+
+    /// Marks `user_id`'s session `id` paused or not. False when it is not recording.
+    #[must_use]
+    pub fn pause_teach(&self, owner: &str, user_id: &str, id: &str, paused: bool) -> bool {
+        self.change_teach(owner, user_id, id, |teach| teach.paused = paused)
+    }
+
+    /// `user_id` stops their recording: the session stays, `stopping`, until
+    /// [`Self::finish_teach`], so no other can start meanwhile. The session, when they recorded.
+    #[must_use]
+    pub fn stop_teach(
+        &self,
+        owner: &str,
+        user_id: &str,
+        expected: Option<&str>,
+    ) -> Option<TeachSession> {
+        let mut state = lock(&self.state);
+        let held = state
+            .held
+            .get_mut(owner)
+            .filter(|held| held.control.user_id == user_id)?;
+        let teach = held.control.teach.as_mut().filter(|teach| {
+            !teach.starting && !teach.stopping && expected.is_none_or(|id| id == teach.id)
+        })?;
+        teach.stopping = true;
+        let stopped = teach.clone();
+        let control = held.control.clone();
+        drop(state);
+        self.publish(owner, Some(control), None);
+        Some(stopped)
+    }
+
+    /// Ends `user_id`'s session `id` and hands the computer back to the agent, as
+    /// [`Self::release`] does. False when the session is gone: control ended meanwhile, and its
+    /// recording was given up.
+    #[must_use]
+    pub fn finish_teach(&self, owner: &str, user_id: &str, id: &str) -> bool {
+        let mut state = lock(&self.state);
+        let ours = state.held.get(owner).is_some_and(|held| {
+            held.control.user_id == user_id
+                && held
+                    .control
+                    .teach
+                    .as_ref()
+                    .is_some_and(|teach| teach.id == id)
+        });
+        if !ours {
+            return false;
+        }
+        let Some(held) = state.held.remove(owner) else {
+            return false;
+        };
+        let requests = state.requests.remove(owner).unwrap_or_default();
+        drop(state);
+        let outcome = TakeoverOutcome::HandedBack {
+            by: held.control.user_name,
+            note: None,
+        };
+        for request in requests {
+            answer(request, outcome.clone());
+        }
+        self.publish(owner, None, None);
+        true
+    }
+
+    /// Drops `user_id`'s session `id` whose recording did not start, keeping their control.
+    pub fn cancel_teach(&self, owner: &str, user_id: &str, id: &str) {
+        let mut state = lock(&self.state);
+        let Some(held) = state.held.get_mut(owner).filter(|held| {
+            held.control.user_id == user_id
+                && held
+                    .control
+                    .teach
+                    .as_ref()
+                    .is_some_and(|teach| teach.id == id)
+        }) else {
+            return;
+        };
+        held.control.teach = None;
+        let control = held.control.clone();
+        drop(state);
+        self.publish(owner, Some(control), None);
     }
 
     /// Keeps `user_id`'s control. `active` says the person used the screen since the last renewal.
@@ -277,6 +495,7 @@ impl Controls {
         };
         let requests = state.requests.remove(owner).unwrap_or_default();
         drop(state);
+        let abandoned = held.control.teach.map(|teach| teach.id);
         let outcome = TakeoverOutcome::HandedBack {
             by: held.control.user_name,
             note,
@@ -284,7 +503,7 @@ impl Controls {
         for request in requests {
             answer(request, outcome.clone());
         }
-        self.publish(owner, None);
+        self.publish(owner, None, abandoned);
         true
     }
 
@@ -309,15 +528,21 @@ impl Controls {
                 .iter()
                 .any(|request| request.id == id && request.agent_id == agent_id)
         });
-        let (released, requests) = match state.held.get(owner) {
-            Some(held) if held.control.user_id != user.id => {
-                return Err(Taken(held.control.clone()));
+        let (released, requests) = match state.held.get(owner).map(|held| &held.control) {
+            Some(control) if control.user_id != user.id => {
+                return Err(Taken(control.clone()));
             }
             // A stale answer changes nothing, control included.
             _ if !open => return Ok(false),
             Some(_) => {
-                state.held.remove(owner);
-                (true, state.requests.remove(owner).unwrap_or_default())
+                let abandoned = state
+                    .held
+                    .remove(owner)
+                    .and_then(|held| held.control.teach.map(|teach| teach.id));
+                (
+                    Some(abandoned),
+                    state.requests.remove(owner).unwrap_or_default(),
+                )
             }
             None => {
                 let open = state.requests.entry(owner.to_owned()).or_default();
@@ -327,7 +552,7 @@ impl Controls {
                 else {
                     return Ok(false);
                 };
-                (false, vec![open.swap_remove(index)])
+                (None, vec![open.swap_remove(index)])
             }
         };
         drop(state);
@@ -341,8 +566,8 @@ impl Controls {
         for request in requests {
             answer(request, outcome.clone());
         }
-        if released {
-            self.publish(owner, None);
+        if let Some(abandoned) = released {
+            self.publish(owner, None, abandoned);
         }
         Ok(found)
     }
@@ -388,8 +613,8 @@ impl Controls {
                 },
             );
         }
-        if held.is_some() {
-            self.publish(owner, None);
+        if let Some(held) = held {
+            self.publish(owner, None, held.control.teach.map(|teach| teach.id));
         }
     }
 
@@ -456,12 +681,13 @@ impl Controls {
         for (owner, why) in lapsed {
             if let Some(held) = state.held.remove(&owner) {
                 let requests = state.requests.remove(&owner).unwrap_or_default();
-                ended.push((owner, held.control.user_name, why, requests));
+                let abandoned = held.control.teach.map(|teach| teach.id);
+                ended.push((owner, held.control.user_name, why, requests, abandoned));
             }
         }
         drop(state);
         let count = ended.len();
-        for (owner, by, why, requests) in ended {
+        for (owner, by, why, requests, abandoned) in ended {
             for request in requests {
                 answer(
                     request,
@@ -471,7 +697,7 @@ impl Controls {
                     },
                 );
             }
-            self.publish(&owner, None);
+            self.publish(&owner, None, abandoned);
         }
         count
     }
@@ -492,10 +718,16 @@ impl Controls {
         });
     }
 
-    fn publish(&self, owner: &str, control: Option<ComputerControl>) {
+    fn publish(
+        &self,
+        owner: &str,
+        control: Option<ComputerControl>,
+        abandoned_teach: Option<String>,
+    ) {
         let change = ControlChange {
             agent_id: owner.to_owned(),
             control,
+            abandoned_teach,
         };
         if self.changes.send(change).is_err() {
             // Nobody is listening, so there is nobody to tell.
@@ -714,5 +946,80 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn teaching_needs_control_and_ends_with_it() {
+        let controls = Controls::default();
+        let ann = person("ann");
+        assert_eq!(
+            controls.start_teach("agent", "ann", "File the invoice".into()),
+            Err(TeachRefused::NotInControl)
+        );
+        controls.take("agent", &ann, true).unwrap();
+        assert_eq!(
+            controls.start_teach("agent", "bob", "File the invoice".into()),
+            Err(TeachRefused::NotInControl)
+        );
+        let session = controls
+            .start_teach("agent", "ann", "File the invoice".into())
+            .unwrap()
+            .teach
+            .unwrap();
+        assert_eq!(session.outcome, "File the invoice");
+        assert!(session.starting);
+        // Nothing can be done with it until the recorder records.
+        assert!(controls.recording("agent", "ann").is_none());
+        assert!(controls.stop_teach("agent", "ann", None).is_none());
+        assert!(!controls.started_teach("agent", "ann", "another"));
+        assert!(controls.started_teach("agent", "ann", &session.id));
+        assert_eq!(
+            controls.start_teach("agent", "ann", "Again".into()),
+            Err(TeachRefused::AlreadyTeaching)
+        );
+        assert!(!controls.pause_teach("agent", "bob", &session.id, true));
+        assert!(!controls.pause_teach("agent", "ann", "another", true));
+        assert!(controls.pause_teach("agent", "ann", &session.id, true));
+        assert!(controls.holder("agent").unwrap().teach.unwrap().paused);
+
+        // Stopping keeps the session, so nobody starts another, until it finishes.
+        let mut changes = controls.subscribe();
+        assert!(
+            controls
+                .stop_teach("agent", "ann", Some("another"))
+                .is_none()
+        );
+        let stopped = controls
+            .stop_teach("agent", "ann", Some(&session.id))
+            .unwrap();
+        assert!(stopped.stopping && stopped.id == session.id);
+        assert!(controls.stop_teach("agent", "ann", None).is_none());
+        assert!(controls.recording("agent", "ann").is_none());
+        assert!(!controls.pause_teach("agent", "ann", &session.id, false));
+        assert_eq!(
+            controls.start_teach("agent", "ann", "Again".into()),
+            Err(TeachRefused::AlreadyTeaching)
+        );
+        assert!(!controls.finish_teach("agent", "ann", "another"));
+        assert!(controls.finish_teach("agent", "ann", &session.id));
+        assert!(controls.holder("agent").is_none());
+        assert!(changes.try_recv().unwrap().abandoned_teach.is_none());
+        assert!(changes.try_recv().unwrap().abandoned_teach.is_none());
+
+        // Control that ends before the session finishes gives up its recording, by id.
+        controls.take("agent", &ann, true).unwrap();
+        let session = controls
+            .start_teach("agent", "ann", "File the invoice".into())
+            .unwrap()
+            .teach
+            .unwrap();
+        assert!(controls.started_teach("agent", "ann", &session.id));
+        assert!(controls.stop_teach("agent", "ann", None).is_some());
+        let mut changes = controls.subscribe();
+        assert!(controls.release("agent", "ann", None));
+        let change = changes.try_recv().unwrap();
+        assert!(change.control.is_none());
+        assert_eq!(change.abandoned_teach, Some(session.id.clone()));
+        assert!(!controls.finish_teach("agent", "ann", &session.id));
     }
 }

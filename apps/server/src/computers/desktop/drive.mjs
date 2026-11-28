@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { makeRecorder } from './record.mjs'
 
 const SOCKET = '/tmp/tuttofare-drive.sock'
 /** Holds the daemon's process id, so only one daemon (and one Chromium) runs at a time. */
@@ -199,12 +200,256 @@ async function browser() {
     context = null
     page = null
   })
+  const watchNavigation = (each) => {
+    // A page asking for HTTP credentials gets Chromium's own sign-in prompt, outside any page:
+    // until it gets an answer, typing that no page receives may go there.
+    // Any frame of it, or anything it loads, may ask: a frame's challenge lasts until that frame
+    // loads something else or goes away, another's until the tab goes to another page.
+    each.on('response', (response) => {
+      const asks = response.status() === 401 && Boolean(response.headers()['www-authenticate'])
+      const navigation = response.request().isNavigationRequest()
+      const key = navigation ? response.frame() : each
+      if (asks) authAsked.add(key)
+      else if (navigation) {
+        authAsked.delete(key)
+        if (response.frame() === each.mainFrame()) authAsked.delete(each)
+      }
+    })
+    each.on('framedetached', (frame) => authAsked.delete(frame))
+    each.on('close', () => {
+      authAsked.delete(each)
+      for (const frame of each.frames()) authAsked.delete(frame)
+    })
+    each.on('framenavigated', (frame) => {
+      lastFrameChangedAt = Date.now()
+      if (frame === lastKeyFrame) lastKeyFrameChangedAt = Date.now()
+      if (frame === each.mainFrame()) lastNavigatedAt = Date.now()
+    })
+    each.on('framedetached', (frame) => {
+      lastFrameChangedAt = Date.now()
+      if (frame === lastKeyFrame) lastKeyFrameChangedAt = Date.now()
+    })
+  }
   context.on('page', (opened) => {
     page = opened
     watchDialogs(opened)
+    watchNavigation(opened)
   })
-  for (const each of context.pages()) watchDialogs(each)
+  for (const each of context.pages()) {
+    watchDialogs(each)
+    watchNavigation(each)
+  }
+  // For Teach: each page hands the fingerprint of a secret value over as it takes it, so a page
+  // that goes away at once (a form sent right after the last key) cannot take it along.
+  await context.exposeBinding('__tuttofareKeepPrint', (_source, print) => {
+    if (typeof print === 'string') secretPrints.add(print)
+  })
+  // So are the times a key landed in a secret field and of the last paste: the page may be gone
+  // (a code field that sends itself) before the recorder asks.
+  await context.exposeBinding('__tuttofareKeepTimes', (source, times) => {
+    // The frame the last key went into: if it goes to another document or away, what it got
+    // cannot be told any more.
+    if (Number.isFinite(times?.keyAt) && source?.frame) lastKeyFrame = source.frame
+    if (Number.isFinite(times?.secretKeyAt)) lastSecretKeyAt = Math.max(lastSecretKeyAt, times.secretKeyAt)
+    if (Number.isFinite(times?.pastedAt)) lastPastedAt = Math.max(lastPastedAt, times.pastedAt)
+    if (Number.isFinite(times?.opaqueKeyAt)) lastOpaqueKeyAt = Math.max(lastOpaqueKeyAt, times.opaqueKeyAt)
+  })
+  // For Teach: when the keyboard focus last moved in each document, so typing that a page moved
+  // on to another field by itself is noticed.
+  await context.addInitScript(watchFocus)
+  for (const each of context.pages()) {
+    for (const frame of each.frames()) await frame.evaluate(watchFocus).catch(() => {})
+  }
   return context
+}
+
+/** Fields Chromium said host a shadow root. */
+const shadowHosts = new Map()
+
+/**
+ * Whether the field named `id` (its data-tuttofare-field) hosts a shadow root, closed ones too,
+ * from Chromium's own view of the tab's documents. A field it cannot find (in a frame of another
+ * site, say) counts as one.
+ */
+async function hostsShadowRoot(p, id) {
+  if (shadowHosts.has(id)) return shadowHosts.get(id)
+  const session = await p.context().newCDPSession(p)
+  try {
+    const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true })
+    const find = (node) => {
+      const attributes = node.attributes ?? []
+      for (let i = 0; i < attributes.length; i += 2) {
+        if (attributes[i] === 'data-tuttofare-field' && attributes[i + 1] === id) return node
+      }
+      for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? []), ...(node.contentDocument ? [node.contentDocument] : [])]) {
+        const found = find(child)
+        if (found) return found
+      }
+      return null
+    }
+    const node = find(root)
+    const hosts = node === null || (node.shadowRoots?.length ?? 0) > 0
+    // Only a yes is kept: a component may attach a shadow root to its host later.
+    if (hosts && node !== null) shadowHosts.set(id, true)
+    return hosts
+  } finally {
+    await session.detach().catch(() => {})
+  }
+}
+
+/**
+ * Remembers in the document a fingerprint of each marked field's value, and marks every field
+ * (open shadow roots included) that holds one: a page that swaps a field for a new one keeps it
+ * covered.
+ */
+function rememberSecrets(known) {
+  if (!window.__tuttofareRemember) watchFocus()
+  const seen = window.__tuttofareSecrets
+  for (const print of known) seen.add(print)
+  // A field whose value could not be read, gone from the page or hidden (swapped for another, a
+  // step of a form moved past): what it held may show anywhere now.
+  let opaqueGone = false
+  for (const host of window.__tuttofareOpaqueHosts ?? []) {
+    const shown = host.isConnected && (host.checkVisibility() || getComputedStyle(host).display === 'contents')
+    if (shown) continue
+    window.__tuttofareOpaqueHosts.delete(host)
+    opaqueGone = true
+  }
+  const fingerprint = (text) => {
+    let hash = 2166136261
+    for (const character of text) hash = Math.imul(hash ^ character.codePointAt(0), 16777619)
+    return `${(hash >>> 0).toString(36)}:${text.length}`
+  }
+  const all = (selector) => {
+    const found = []
+    const roots = [document]
+    for (let i = 0; i < roots.length; i++) {
+      found.push(...roots[i].querySelectorAll(selector))
+      for (const element of roots[i].querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot)
+    }
+    return found
+  }
+  const valueOf = (element) =>
+    typeof element.value === 'string' ? element.value : element.isContentEditable ? element.innerText : ''
+  for (const element of all('[data-tuttofare-secret]')) window.__tuttofareRemember(element)
+  if (seen.size === 0) return { prints: [], opaqueGone }
+  for (const element of all('input, textarea, [contenteditable]')) {
+    if (element.hasAttribute('data-tuttofare-secret')) continue
+    const value = valueOf(element)
+    if (value && seen.has(fingerprint(value))) {
+      element.setAttribute('data-tuttofare-secret', '')
+      element.setAttribute('autocomplete', 'off')
+      if (element.isContentEditable) element.setAttribute('data-tuttofare-opaque', 'open')
+    }
+  }
+  return { prints: [...seen], opaqueGone }
+}
+
+/** Notes in the document when its keyboard focus last moved, and when it last got a paste (epoch ms). */
+function watchFocus() {
+  if (window.__tuttofareRemember !== undefined) return
+  window.__tuttofareFocusAt ??= 0
+  window.__tuttofarePasteAt ??= 0
+  window.addEventListener('focusin', () => {
+    window.__tuttofareFocusAt = Date.now()
+  }, true)
+  // What a secret field holds is remembered as it changes, before the page's own handlers run
+  // (one may swap the field for another holding the same value, as "Show password" does).
+  window.__tuttofareSecrets ??= new Set()
+  window.__tuttofareRemember = (element) => {
+    const value = typeof element.value === 'string' ? element.value : element.isContentEditable ? element.innerText : ''
+    if (!value) return
+    let hash = 2166136261
+    for (const character of value) hash = Math.imul(hash ^ character.codePointAt(0), 16777619)
+    const print = `${(hash >>> 0).toString(36)}:${value.length}`
+    if (!window.__tuttofareSecrets.has(print)) {
+      window.__tuttofareSecrets.add(print)
+      void window.__tuttofareKeepPrint?.(print)
+    }
+  }
+  window.__tuttofareSecretKeyAt ??= 0
+  /**
+   * Marks `target` when it looks like a secret field (marked already, a password, a secret
+   * autocomplete token, or anything that is not a plain field nor inert), at once, before the
+   * page's own handlers run. True when it does.
+   */
+  const markIfSecret = (target) => {
+    if (!(target instanceof Element)) return false
+    const tokens = (target.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/)
+    const plain = ['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable
+    const inert = ['BUTTON', 'A', 'SELECT', 'BODY', 'HTML', 'SUMMARY', 'IMG', 'VIDEO', 'AUDIO'].includes(target.tagName)
+    const secret =
+      target.closest('[data-tuttofare-secret]') !== null ||
+      (target.tagName === 'INPUT' && target.type === 'password') ||
+      tokens.some((token) => token === 'current-password' || token === 'new-password' || token === 'one-time-code' || token.startsWith('cc-')) ||
+      (!plain && !inert)
+    if (!secret) return false
+    if (!target.hasAttribute('data-tuttofare-secret') && target.closest('[data-tuttofare-secret]') === null) {
+      target.setAttribute('data-tuttofare-secret', '')
+      target.setAttribute('autocomplete', 'off')
+      // Its inside may not be seen (a closed shadow root): cover the page for it.
+      if (!plain) target.setAttribute('data-tuttofare-opaque', 'closed')
+      else if (target.isContentEditable) target.setAttribute('data-tuttofare-opaque', 'open')
+    }
+    return true
+  }
+  // A key that lands in a secret field is noted at once, and the field marked, before the page
+  // can move the focus on (one box per digit): the recorder, a moment later, may find another.
+  window.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.altKey || event.metaKey) return
+    const target = event.composedPath()[0]
+    // Where each key went, for a check that finds the focus elsewhere already.
+    if (target instanceof Element) {
+      target.dataset.tuttofareField ||= Math.random().toString(36).slice(2)
+      window.__tuttofareLastKey = { target, at: Date.now() }
+      void window.__tuttofareKeepTimes?.({ keyAt: window.__tuttofareLastKey.at })
+    }
+    if (!markIfSecret(target)) return
+    window.__tuttofareSecretKeyAt = Date.now()
+    // A field whose value cannot be read (its own field hidden in a closed shadow root) leaves no
+    // fingerprint: what it holds may turn up anywhere after the page moves on.
+    const readable = ['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable
+    if (!readable) (window.__tuttofareOpaqueHosts ??= new Set()).add(target)
+    void window.__tuttofareKeepTimes?.({
+      secretKeyAt: window.__tuttofareSecretKeyAt,
+      ...(readable ? {} : { opaqueKeyAt: window.__tuttofareSecretKeyAt }),
+    })
+  }, true)
+  // Whatever goes into a secret field (typed, pasted however, filled in) is marked and remembered
+  // before the page's own handlers can swap the field or leave the page.
+  window.addEventListener('input', (event) => {
+    const target = event.composedPath()[0]
+    if (!markIfSecret(target)) return
+    window.__tuttofareRemember(target.closest('[data-tuttofare-secret]') ?? target)
+  }, true)
+  // However the paste came (a shortcut, a menu by mouse or by keyboard).
+  window.addEventListener('paste', (event) => {
+    window.__tuttofarePasteAt = Date.now()
+    // The page may take the paste over itself (no input event follows): what is pasted into a
+    // secret field is remembered from the clipboard, now.
+    if (markIfSecret(event.composedPath()[0])) {
+      const text = event.clipboardData?.getData('text') ?? ''
+      if (text) window.__tuttofareRemember({ value: text })
+    }
+    void window.__tuttofareKeepTimes?.({ pastedAt: window.__tuttofarePasteAt })
+  }, true)
+  // A page may move the focus on in answer to input or a paste, inside a shadow root too, where
+  // focusin does not show it: compare the focused element before and after the page answered.
+  const deepest = () => {
+    let element = document.activeElement
+    while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement
+    return element
+  }
+  for (const type of ['input', 'paste', 'keydown']) {
+    window.addEventListener(type, () => {
+      const before = deepest()
+      const check = () => {
+        if (deepest() !== before) window.__tuttofareFocusAt = Date.now()
+      }
+      setTimeout(check, 0)
+      setTimeout(check, 100)
+    }, true)
+  }
 }
 
 /**
@@ -226,6 +471,27 @@ async function shownTitle() {
 
 /** Set when the tab on screen shares its title with another, so the agent cannot be sure. */
 let ambiguous = false
+/** Fingerprints of every secret value any page has held: a page loaded afresh learns them too. */
+const secretPrints = new Set()
+/** When a key last landed in a secret field, and when anything was last pasted, in any page (epoch ms). */
+let lastSecretKeyAt = 0
+let lastPastedAt = 0
+/** When a key last landed in a secret field whose value cannot be read (epoch ms). */
+let lastOpaqueKeyAt = 0
+/** When a tab last went to another document (epoch ms): a check made after cannot see the one before. */
+let lastNavigatedAt = 0
+/** When any frame of any tab, iframes included, last went to another document or went away (epoch ms). */
+let lastFrameChangedAt = 0
+/** The frame the last key went into, and when it last went to another document or away (epoch ms). */
+let lastKeyFrame = null
+let lastKeyFrameChangedAt = 0
+/** Tabs and frames that asked for HTTP credentials, which Chromium takes in its own sign-in prompt. */
+const authAsked = new Set()
+/** Fields that hold secrets by their kind, whoever filled them. */
+const SECRET_INPUTS =
+  'input[type=password], input[autocomplete*="one-time-code" i], input[autocomplete*="cc-" i], input[autocomplete*="password" i]'
+/** Whether the last `current()` knew for sure which tab is on screen: the recorder's checks need it. */
+let certain = false
 
 /**
  * JavaScript dialogs (alert, confirm, prompt) waiting for an answer, by tab, held for
@@ -339,8 +605,10 @@ async function current() {
     if (superseded()) return page
     if (matches.length === 1) page = matches[0]
     ambiguous = matches.length > 1
+    certain = matches.length === 1
   } else {
     ambiguous = false
+    certain = false
   }
   if (!page || page.isClosed()) page = ctx.pages().at(-1) ?? (await ctx.newPage())
   return page
@@ -591,6 +859,286 @@ const browserActions = {
     else await open.dismiss()
     return { text: `${accept ? 'Accepted' : 'Dismissed'} the ${open.type()} dialog.\n${await look(await current())}` }
   },
+  // For the Teach recorder, not agents: what a person clicked in our Chromium, and whether they
+  // are typing into a secret. The point is on the screen; the page sits below the browser's bar.
+  async browser_element_at({ x, y }) {
+    const p = await current()
+    if (dialogs.has(p)) return { text: '' }
+    const found = await p.evaluate(
+      ([sx, sy]) => {
+        // Window sizes are in screen pixels, the page's in CSS pixels: they differ by the page's
+        // zoom (the desktop itself is not scaled, so the zoom is devicePixelRatio).
+        const zoom = window.devicePixelRatio
+        const side = window.outerWidth - window.innerWidth * zoom
+        const above = window.outerHeight - window.innerHeight * zoom
+        // More around the page than toolbars (a side panel, docked DevTools): where it sits is unknown.
+        if (side > 16 || above > 160) return ''
+        const left = window.screenX + side / 2
+        const top = window.screenY + above
+        const element = document.elementFromPoint((sx - left) / zoom, (sy - top) / zoom)
+        if (!element) return ''
+        const target = element.closest('a,button,input,select,textarea,[role],label') ?? element
+        const role = target.getAttribute('role') ?? target.tagName.toLowerCase()
+        // Nothing of a secret field, or of what holds one, is read out: its text may be the secret.
+        const secret =
+          element.closest('[data-tuttofare-secret]') ||
+          target.closest('[data-tuttofare-secret]') ||
+          (target !== document.body && target !== document.documentElement && target.querySelector('[data-tuttofare-secret]')) ||
+          (target.tagName === 'INPUT' && target.type === 'password')
+        if (secret) return `${role} (a secret field)`
+        // The page itself: its text is everything on it, secrets included.
+        if (target === document.body || target === document.documentElement) return role
+        const name = (target.getAttribute('aria-label') ?? target.innerText ?? target.value ?? '').trim().slice(0, 60)
+        return name ? `${role} "${name}"` : role
+      },
+      [number(x, 'x'), number(y, 'y')],
+    )
+    return { text: found ? `${found} (${p.url()})` : '' }
+  },
+  /**
+   * The field with the keyboard focus in the current tab, followed into frames and shadow roots:
+   * whether it holds a secret (a password, a one-time code, a card). A secret field, or any field
+   * when `protect` (protected text goes there), is marked so `browser_secret_boxes` finds it while
+   * it is on the page. Any doubt counts as a secret, unmarked.
+   */
+  async browser_focused_field({ protect = false } = {}) {
+    const p = await current()
+    if (dialogs.has(p) || !certain) return { text: '', field: { secret: true, marked: false } }
+    try {
+      // When the focus last moved in the tab; a document not yet watched could have moved it any time.
+      let movedAt = 0
+      let secretKeyAt = 0
+      for (const frame of p.frames()) {
+        secretKeyAt = Math.max(secretKeyAt, (await frame.evaluate(() => window.__tuttofareSecretKeyAt)) ?? 0)
+        const at = await frame.evaluate(() => window.__tuttofareFocusAt)
+        movedAt = at === undefined ? Infinity : Math.max(movedAt, at)
+        if (at === undefined) await frame.evaluate(watchFocus)
+      }
+      // A key that went to an element no longer focused (the page moved on at once): what it went
+      // into must be told too. Gone, it counts as a secret; editable text or the page itself may
+      // hide a field in a closed shadow root, which Chromium can tell.
+      for (const frame of p.frames()) {
+        const last = await frame.evaluate(() => {
+          const key = window.__tuttofareLastKey
+          if (!key || Date.now() - key.at > 5_000) return null
+          let focused = document.activeElement
+          while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement
+          if (key.target === focused) return null
+          const node = key.target
+          return {
+            at: key.at,
+            id: node.dataset.tuttofareField,
+            // A plain input was readable, and a secret one marked already: only another element
+            // gone leaves its value untold.
+            gone: !node.isConnected && !['INPUT', 'TEXTAREA'].includes(node.tagName),
+            host: node.isContentEditable || node === document.body || node === document.documentElement,
+            marked: node.hasAttribute('data-tuttofare-secret'),
+          }
+        })
+        // A marked element is covered already, unless it is editable text or the page, which may
+        // hide a field drawing past it: those are asked about too.
+        if (!last || (last.marked && !last.host)) continue
+        let hidden = last.gone
+        if (!hidden && last.host && last.id) hidden = await hostsShadowRoot(p, last.id)
+        if (!hidden) continue
+        secretKeyAt = Math.max(secretKeyAt, last.at)
+        lastSecretKeyAt = Math.max(lastSecretKeyAt, last.at)
+        lastOpaqueKeyAt = Math.max(lastOpaqueKeyAt, last.at)
+        await frame.evaluate(() => {
+          const node = window.__tuttofareLastKey?.target
+          if (!node?.isConnected) return
+          node.setAttribute('data-tuttofare-secret', '')
+          node.setAttribute('data-tuttofare-opaque', 'closed')
+          ;(window.__tuttofareOpaqueHosts ??= new Set()).add(node)
+        })
+      }
+      for (const frame of p.frames()) {
+        const handle = await frame.evaluateHandle(() => {
+          if (!document.hasFocus()) return null
+          let element = document.activeElement
+          while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement
+          // Focus in a child frame: that frame answers for it.
+          if (!element || element.tagName === 'IFRAME' || element.tagName === 'FRAME') return null
+          return element
+        })
+        const element = handle.asElement()
+        if (!element) {
+          await handle.dispose()
+          continue
+        }
+        // Names the field, so the recorder can tell when typing moved on to another one, and so
+        // Chromium can be asked about it.
+        const probe = await element.evaluate((node) => {
+          node.dataset.tuttofareField ||= Math.random().toString(36).slice(2)
+          return {
+            id: node.dataset.tuttofareField,
+            // Anything but a plain field may hide one in a closed shadow root, which no script can
+            // see but Chromium can.
+            field: ['INPUT', 'TEXTAREA'].includes(node.tagName),
+          }
+        })
+        const opaque = !probe.field && (await hostsShadowRoot(p, probe.id))
+        const field = await element.evaluate((input, [mark, opaque]) => {
+          const tokens = (input.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/)
+          // Typing goes plainly into fields and editable text, and nowhere into buttons, links, menus
+          // or the page itself. Any other focused element may hide its field (in a closed shadow
+          // root, which no script can look into), so it cannot be told apart from a secret one.
+          const plain = ['INPUT', 'TEXTAREA'].includes(input.tagName) || input.isContentEditable
+          const inert = ['BUTTON', 'A', 'SELECT', 'BODY', 'HTML', 'SUMMARY', 'IMG', 'VIDEO', 'AUDIO'].includes(input.tagName)
+          const hidden = opaque || (!plain && !inert)
+          const secret =
+            input.hasAttribute('data-tuttofare-secret') ||
+            hidden ||
+            (input.tagName === 'INPUT' && input.type === 'password') ||
+            tokens.some((token) => token === 'current-password' || token === 'new-password' || token === 'one-time-code' || token.startsWith('cc-'))
+          if (secret || mark) {
+            input.setAttribute('data-tuttofare-secret', '')
+            window.__tuttofareRemember?.(input)
+            // Where a secret it hides may show: anywhere on the page (a closed shadow root can
+            // draw outside its host), or within it and its children.
+            if (opaque) {
+              input.setAttribute('data-tuttofare-opaque', 'closed')
+              // Its value cannot be read, editable text or not: track it as such, so it going
+              // away or hidden withholds frames.
+              ;(window.__tuttofareOpaqueHosts ??= new Set()).add(input)
+              void window.__tuttofareKeepTimes?.({ opaqueKeyAt: Date.now() })
+            }
+            // Editable text may draw past its box (white-space: nowrap, say): measure what it draws.
+            else if (hidden || input.isContentEditable) input.setAttribute('data-tuttofare-opaque', 'open')
+            // Nor may the browser keep what goes in, or offer it again under the field later.
+            input.setAttribute('autocomplete', 'off')
+          }
+          return { secret, marked: secret || mark, id: input.dataset.tuttofareField }
+        }, [protect, opaque])
+        await element.dispose()
+        return { text: '', field: { ...field, movedAt, secretKeyAt: Math.max(secretKeyAt, lastSecretKeyAt), navigatedAt: lastNavigatedAt, opaqueKeyAt: lastOpaqueKeyAt, frameChangedAt: lastFrameChangedAt, keyFrameChangedAt: lastKeyFrameChangedAt } }
+      }
+      // No page has the focus: typing goes to the browser itself, its address bar, or to its own
+      // sign-in prompt when a page asked for credentials: then it is a secret of unknown place.
+      if (authAsked.size > 0) return { text: '', field: { secret: true, marked: false } }
+      return { text: '', field: { secret: false, marked: false, id: 'browser', movedAt, secretKeyAt: Math.max(secretKeyAt, lastSecretKeyAt), navigatedAt: lastNavigatedAt, opaqueKeyAt: lastOpaqueKeyAt, frameChangedAt: lastFrameChangedAt, keyFrameChangedAt: lastKeyFrameChangedAt } }
+    } catch {
+      return { text: '', field: { secret: true, marked: false } }
+    }
+  },
+  /**
+   * Where the marked secret fields are on the screen now, in screen pixels, across every tab and
+   * window (a popup may leave a field visible behind it; a hidden tab only covers more than
+   * needed), frames and shadow roots. Fails when that cannot be told.
+   */
+  async browser_secret_boxes() {
+    const ctx = await browser()
+    const boxes = []
+    let pastedAt = 0
+    for (const [index, p] of ctx.pages().entries()) {
+      if (dialogs.has(p)) throw new Error('A dialog is open.')
+      // Window sizes are in screen pixels, the page's in CSS pixels: they differ by the page's zoom
+      // (the desktop itself is not scaled, so the zoom is devicePixelRatio).
+      const origin = await p.evaluate(() => {
+        const zoom = window.devicePixelRatio
+        const side = window.outerWidth - window.innerWidth * zoom
+        const above = window.outerHeight - window.innerHeight * zoom
+        return {
+          left: window.screenX + side / 2,
+          top: window.screenY + above,
+          scale: zoom,
+          // More around the page than toolbars (a side panel, docked DevTools): where it sits is unknown.
+          known: side <= 16 && above <= 160,
+        }
+      })
+      for (const frame of p.frames()) {
+        pastedAt = Math.max(pastedAt, (await frame.evaluate(() => window.__tuttofarePasteAt)) ?? 0)
+        // A page may replace a marked field with a new one holding the same value: each document
+        // remembers a fingerprint of every marked field's value, and marks any field holding one.
+        const remembered = await frame.evaluate(rememberSecrets, [...secretPrints])
+        for (const print of remembered.prints) secretPrints.add(print)
+        if (remembered.opaqueGone) lastFrameChangedAt = Date.now()
+        // Secret fields holding anything are covered however it got there (pasted, filled in by
+        // the browser, typed before): mark them too. `locator` pierces open shadow roots.
+        for (const field of await frame.locator(SECRET_INPUTS).all()) {
+          await field.evaluate((input) => {
+            if (input.value) input.setAttribute('data-tuttofare-secret', '')
+          })
+        }
+        for (const field of await frame.locator('[data-tuttofare-secret]').all()) {
+          const reach = await field.evaluate((element) => {
+            // Not drawn at all (display: none here or above): nothing of it shows. Without a box
+            // of its own but drawn (display: contents) is another matter.
+            if (!element.checkVisibility() && getComputedStyle(element).display !== 'contents') return { kind: 'gone' }
+            const kind = element.getAttribute('data-tuttofare-opaque')
+            if (kind !== 'open') return { kind }
+            // The element and everything in it, open shadow roots included, relative to itself.
+            const own = element.getBoundingClientRect()
+            const all = [element]
+            for (let i = 0; i < all.length; i++) all.push(...all[i].children, ...(all[i].shadowRoot?.children ?? []))
+            // Boxes, and the text each draws, which may overflow them.
+            const range = document.createRange()
+            const rects = all
+              .flatMap((each) => {
+                range.selectNodeContents(each)
+                return [each.getBoundingClientRect(), ...range.getClientRects()]
+              })
+              .filter((rect) => rect.width > 0 || rect.height > 0)
+            if (rects.length === 0) return { kind }
+            const left = Math.min(...rects.map((rect) => rect.left))
+            const top = Math.min(...rects.map((rect) => rect.top))
+            return {
+              kind,
+              ownWidth: own.width,
+              ownHeight: own.height,
+              dx: left - own.left,
+              dy: top - own.top,
+              width: Math.max(...rects.map((rect) => rect.right)) - left,
+              height: Math.max(...rects.map((rect) => rect.bottom)) - top,
+            }
+          })
+          if (reach.kind === 'gone') continue
+          let box = await field.boundingBox()
+          // An opaque field hides what it shows: with no box of its own (display: contents, say),
+          // nor anything measurable inside, it may show it anywhere on the page.
+          // Any marked field that cannot be measured (no box of its own, display: contents, say)
+          // may still show its secret anywhere on the page.
+          // Measured inside its frame, the field must match its size on the page: a frame scaled by a
+          // transform cannot be mapped reliably, so the page is covered.
+          const scaled =
+            reach.kind === 'open' &&
+            reach.width !== undefined &&
+            box &&
+            (Math.abs(box.width - reach.ownWidth) > Math.max(2, 0.02 * box.width) ||
+              Math.abs(box.height - reach.ownHeight) > Math.max(2, 0.02 * box.height))
+          if (!box || scaled || reach.kind === 'closed' || (reach.kind === 'open' && reach.width === undefined)) {
+            // What it hides can be anywhere on the page: cover all of it.
+            box = await p.evaluate(() => ({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }))
+          } else if (reach.kind === 'open' && box) {
+            box = { x: box.x + reach.dx, y: box.y + reach.dy, width: reach.width, height: reach.height }
+          }
+          // A secret to cover on a page whose place in the window is unknown: no frame can be kept.
+          if (!origin.known) throw new Error('The page sits in the window in a way that cannot be told.')
+          const name = await field.evaluate((input) => {
+            // Its own attribute: marking it again (which sets data-tuttofare-secret) must not
+            // change it, or its moves between samples could not be followed.
+            input.dataset.tuttofareCover ||= Math.random().toString(36).slice(2)
+            return input.dataset.tuttofareCover
+          })
+          boxes.push({
+            id: `${index}:${name}`,
+            x: Math.round(origin.left + box.x * origin.scale),
+            y: Math.round(origin.top + box.y * origin.scale),
+            width: Math.round(box.width * origin.scale),
+            height: Math.round(box.height * origin.scale),
+          })
+        }
+      }
+    }
+    return {
+      text: '',
+      rects: boxes,
+      pastedAt: Math.max(pastedAt, lastPastedAt),
+      opaqueKeyAt: lastOpaqueKeyAt,
+      navigatedAt: lastNavigatedAt,
+      frameChangedAt: lastFrameChangedAt,
+    }
+  },
   async browser_screenshot() {
     const p = await current()
     let jpeg = await p.screenshot({ type: 'jpeg', quality: 70, scale: 'css' })
@@ -637,6 +1185,17 @@ async function handle(request) {
     // Errors from Playwright carry a call log after the first lines; the agent needs the gist.
     const message = String(error?.message ?? error).split('\n').slice(0, 3).join('\n')
     return { ok: false, error: message }
+  }
+}
+
+/** Whether the browser daemon runs: without it, no browser is open and no page can hold a secret. */
+function browserOpen() {
+  try {
+    const pid = Number(readFileSync(PIDFILE, 'utf8'))
+    const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+    return Boolean(pid) && command.includes('drive.mjs') && command.includes('--daemon')
+  } catch {
+    return false
   }
 }
 
@@ -709,8 +1268,23 @@ async function viaDaemon(body) {
   return JSON.stringify({ ok: false, error: 'The browser helper did not start. Try again.' })
 }
 
+/** Asks a running daemon, never starting one (and Chromium with it); `null` when there is none. */
+async function askDaemon(action, params) {
+  try {
+    const answer = await Promise.race([ask(JSON.stringify({ action, params })), sleepFor(800).then(() => null)])
+    return answer ? JSON.parse(answer) : null
+  } catch {
+    return null
+  }
+}
+
+const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const teach = makeRecorder({ run, capture, screenSize, askDaemon, browserOpen, maxWidth: MAX_WIDTH })
+
 async function main() {
   if (process.argv[2] === '--daemon') return serve()
+  if (process.argv[2] === '--recorder') return teach.recorder()
   const body = process.argv[2] ?? ''
   let request
   try {
@@ -719,7 +1293,7 @@ async function main() {
     process.stdout.write(JSON.stringify({ ok: false, error: 'Usage: tuttofare-drive \'{"action": ..., "params": {...}}\'' }))
     return undefined
   }
-  const local = desktop[request?.action]
+  const local = desktop[request?.action] ?? teach.actions[request?.action]
   if (!local) return process.stdout.write(await viaDaemon(body))
   try {
     process.stdout.write(JSON.stringify({ ok: true, ...(await local(request.params ?? {})) }))

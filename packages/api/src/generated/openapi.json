@@ -719,6 +719,282 @@
         }
       }
     },
+    "/api/v1/agents/{id}/computer/teach": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Starts recording a task the signed-in person shows the agent, taking control of the screen for\nthem first. Their clicks, keys and the windows they use are recorded, with frames from just\nbefore each step, until they stop. Handing control back, or losing it, throws the recording\naway.",
+        "operationId": "startTeach",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartTeachRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerControl"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No outcome, or one too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, the agent cannot be taught (`teach_unavailable`), someone else has control (`control_taken`), a recording is under way or stopping (`already_teaching`), or control ended while the recorder started (`control_lapsed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The recorder did not start",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/teach/pause": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Pauses the recording, or goes on with it. Nothing done while paused is recorded.",
+        "operationId": "pauseTeach",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseTeachRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, the person is not recording (`not_teaching`), or the recording ended in the box (`recording_lost`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The recorder failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/teach/stop": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Ends the recording and hands the screen back. The agent gets what was recorded, unless\n`discard`, and answers with a draft skill (`status.skill_drafts`) for the person to check.",
+        "operationId": "stopTeach",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopTeachRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, the person is not recording (`not_teaching`), control ended while it stopped (`control_lapsed`), the recording ended in the box (`recording_lost`), nothing was recorded (`nothing_recorded`), or the agent was stopped (`agent_stopped`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The recorder failed, or the agent was not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/teach/type": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Types text on the screen, where the keyboard focus is, without recording it: for passwords and\nother values the agent must not learn. The agent's log shows `‹protected›` in its place.",
+        "operationId": "typeProtected",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TypeProtectedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "description": "No text, or too much",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, the person is not recording (`not_teaching`), or the recording ended in the box (`recording_lost`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The recorder failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agents/{id}/computer/wake": {
       "post": {
         "tags": [
@@ -1096,6 +1372,125 @@
           },
           "409": {
             "description": "The agent is not running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/skill-drafts/{draft_id}": {
+      "delete": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Throws away the agent's draft of a skill.",
+        "operationId": "discardSkillDraft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "description": "No such agent, or no such draft",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/skill-drafts/{draft_id}/save": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Saves the agent's draft of a skill (`status.skill_drafts`), as given here with the person's\nedits, and turns it on for the agent. The person is its author.",
+        "operationId": "saveSkillDraft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Skill"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such agent, or no such draft (saved or discarded already)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken in the space",
             "content": {
               "application/json": {
                 "schema": {
@@ -4848,7 +5243,8 @@
           "state",
           "busy",
           "restarts",
-          "pending_input"
+          "pending_input",
+          "skill_drafts"
         ],
         "properties": {
           "busy": {
@@ -4893,6 +5289,13 @@
             ],
             "format": "int64",
             "description": "When the agent last finished its work (`agent_settled`), in epoch milliseconds. Not kept\nacross server restarts."
+          },
+          "skill_drafts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillDraft"
+            },
+            "description": "Skills the agent wrote up from what a person showed it (Teach), oldest first, for a person\nto edit and save, or discard. Not kept across server restarts."
           },
           "state": {
             "$ref": "#/components/schemas/RunState"
@@ -5254,6 +5657,17 @@
             "format": "int64",
             "description": "When they took control, in epoch milliseconds."
           },
+          "teach": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TeachSession",
+                "description": "The task they are showing the agent, while they record it (Teach)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "user_id": {
             "type": "string"
           },
@@ -5339,6 +5753,9 @@
       },
       "ComputerResponse": {
         "type": "object",
+        "required": [
+          "teach"
+        ],
         "properties": {
           "computer": {
             "oneOf": [
@@ -5350,6 +5767,10 @@
                 "type": "null"
               }
             ]
+          },
+          "teach": {
+            "$ref": "#/components/schemas/TeachAvailability",
+            "description": "Whether a person can teach the agent a task on this screen (`startTeach`)."
           }
         }
       },
@@ -6185,6 +6606,25 @@
           }
         }
       },
+      "PauseTeachRequest": {
+        "type": "object",
+        "required": [
+          "paused"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "description": "True to pause the recording, false to go on."
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for this session (`teach.id`): a late request for an older one never reaches a newer."
+          }
+        }
+      },
       "ProbeModelsRequest": {
         "type": "object",
         "description": "Where to look for models: a URL and a key, or a saved endpoint's. The key is `api_key` when\ngiven, else the value of the space's secret `api_key_secret`, else the saved endpoint's.",
@@ -6788,6 +7228,36 @@
           }
         }
       },
+      "SkillDraft": {
+        "type": "object",
+        "description": "A skill the agent proposes with `propose_skill`: nothing is saved until a person saves it.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "body",
+          "created_at"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In epoch milliseconds."
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "SkippedSecret": {
         "type": "object",
         "description": "A secret of an external source that agents do not get, and why.",
@@ -6943,6 +7413,37 @@
           }
         }
       },
+      "StartTeachRequest": {
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "What the task achieves, such as \"File this week's receipts as an expense report\"."
+          }
+        }
+      },
+      "StopTeachRequest": {
+        "type": "object",
+        "properties": {
+          "discard": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Throw the recording away instead of sending it to the agent."
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stop only this session (`teach.id`): a late request for an older one never stops a newer."
+          }
+        }
+      },
       "Subtask": {
         "type": "object",
         "description": "What makes an agent a sub-agent: its parent and the task it was started for.",
@@ -7007,6 +7508,58 @@
           "failed",
           "cancelled"
         ]
+      },
+      "TeachAvailability": {
+        "type": "object",
+        "description": "Whether the agent can be taught on its screen.",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not, when it cannot."
+          }
+        }
+      },
+      "TeachSession": {
+        "type": "object",
+        "description": "A person records how they do a task, for the agent to write it up as a skill.",
+        "required": [
+          "id",
+          "outcome",
+          "paused",
+          "starting",
+          "stopping"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names the recording, so commands for an old one (in the box, or from a page) never reach a\nnewer one."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "What the task achieves, in the person's words."
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "True while the recording is paused."
+          },
+          "starting": {
+            "type": "boolean",
+            "description": "True until the recorder in the box records: nothing done before would be kept."
+          },
+          "stopping": {
+            "type": "boolean",
+            "description": "True once the person stopped it, while the recording ends and reaches the agent."
+          }
+        }
       },
       "TokenDelivery": {
         "type": "string",
@@ -7157,6 +7710,25 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "TypeProtectedRequest": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for this session (`teach.id`): a late request for an older one never reaches a newer."
+          },
+          "text": {
+            "type": "string",
+            "description": "Typed where the keyboard focus is, and left out of the recording."
           }
         }
       },

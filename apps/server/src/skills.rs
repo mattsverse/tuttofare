@@ -250,6 +250,38 @@ pub(crate) async fn create(
     fields: SkillFields,
     author: Author<'_>,
 ) -> ApiResult<Skill> {
+    let turned_on_for = match author {
+        Author::Agent(agent_id) => Some(agent_id),
+        Author::Person(_) => None,
+    };
+    insert(db, space_id, fields, author, turned_on_for).await
+}
+
+/// Adds a skill a person made to the space and turns it on for the agent `agent_id`, at once.
+pub(crate) async fn create_for_agent(
+    db: &Db,
+    space_id: &str,
+    fields: SkillFields,
+    user_id: &str,
+    agent_id: &str,
+) -> ApiResult<Skill> {
+    insert(
+        db,
+        space_id,
+        fields,
+        Author::Person(user_id),
+        Some(agent_id),
+    )
+    .await
+}
+
+async fn insert(
+    db: &Db,
+    space_id: &str,
+    fields: SkillFields,
+    author: Author<'_>,
+    turned_on_for: Option<&str>,
+) -> ApiResult<Skill> {
     let now = now_millis();
     let (agent_id, user_id) = match author {
         Author::Person(user_id) => (None, Some(user_id.to_owned())),
@@ -289,7 +321,7 @@ pub(crate) async fn create(
         }
         other => other?,
     };
-    if let Author::Agent(agent_id) = author {
+    if let Some(agent_id) = turned_on_for {
         sqlx::query(
             "INSERT INTO agent_skills (agent_id, skill_id, created_at) VALUES ($1, $2, $3)",
         )

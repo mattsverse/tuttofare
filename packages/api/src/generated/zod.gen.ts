@@ -69,15 +69,6 @@ export const zClearSubagentsResponse = z.object({
     deleted: z.int().check(z.gte(0))
 });
 
-/**
- * The person in control of a computer's screen.
- */
-export const zComputerControl = z.object({
-    since: z.int(),
-    user_id: z.string(),
-    user_name: z.string()
-});
-
 export const zComputerDesktop = z.object({
     url: z.string()
 });
@@ -334,6 +325,11 @@ export const zModelOption = z.object({
     reasoning: z.boolean()
 });
 
+export const zPauseTeachRequest = z.object({
+    paused: z.boolean(),
+    session: z.nullish(z.string())
+});
+
 /**
  * Where to look for models: a URL and a key, or a saved endpoint's. The key is `api_key` when
  * given, else the value of the space's secret `api_key_secret`, else the saved endpoint's.
@@ -409,24 +405,6 @@ export const zRunState = z.enum([
     'backoff'
 ]);
 
-export const zAgentStatus = z.object({
-    busy: z.boolean(),
-    control: z.nullish(zComputerControl),
-    last_error: z.nullish(z.string()),
-    pending_input: z.array(zInputRequest),
-    restarts: z.int().check(z.gte(0), z.maximum(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })),
-    settled_at: z.nullish(z.int()),
-    state: zRunState
-});
-
-/**
- * One agent's status, on the stream of every agent.
- */
-export const zAgentStatusEvent = z.object({
-    agent_id: z.string(),
-    status: zAgentStatus
-});
-
 /**
  * How the web app shows a computer's screen.
  */
@@ -463,10 +441,6 @@ export const zComputerProviderInfo = z.object({
     name: z.string(),
     screen: zScreenKind,
     sign_in: z.boolean()
-});
-
-export const zComputerResponse = z.object({
-    computer: z.nullish(zComputer)
 });
 
 /**
@@ -562,6 +536,17 @@ export const zSkill = z.object({
 });
 
 /**
+ * A skill the agent proposes with `propose_skill`: nothing is saved until a person saves it.
+ */
+export const zSkillDraft = z.object({
+    body: z.string(),
+    created_at: z.int(),
+    description: z.string(),
+    id: z.string(),
+    name: z.string()
+});
+
+/**
  * A secret of an external source that agents do not get, and why.
  */
 export const zSkippedSecret = z.object({
@@ -647,6 +632,15 @@ export const zStartSignInResponse = z.object({
     authorization_url: z.string()
 });
 
+export const zStartTeachRequest = z.object({
+    outcome: z.string()
+});
+
+export const zStopTeachRequest = z.object({
+    discard: z.nullish(z.boolean()),
+    session: z.nullish(z.string())
+});
+
 export const zTakeControlRequest = z.object({
     active: z.nullish(z.boolean()),
     renew: z.nullish(z.boolean())
@@ -673,6 +667,51 @@ export const zSubtask = z.object({
     task: z.string()
 });
 
+/**
+ * Whether the agent can be taught on its screen.
+ */
+export const zTeachAvailability = z.object({
+    available: z.boolean(),
+    reason: z.nullish(z.string())
+});
+
+export const zComputerResponse = z.object({
+    computer: z.nullish(zComputer),
+    teach: zTeachAvailability
+});
+
+/**
+ * A person records how they do a task, for the agent to write it up as a skill.
+ */
+export const zTeachSession = z.object({
+    id: z.string(),
+    outcome: z.string(),
+    paused: z.boolean(),
+    starting: z.boolean(),
+    stopping: z.boolean()
+});
+
+/**
+ * The person in control of a computer's screen.
+ */
+export const zComputerControl = z.object({
+    since: z.int(),
+    teach: z.nullish(zTeachSession),
+    user_id: z.string(),
+    user_name: z.string()
+});
+
+export const zAgentStatus = z.object({
+    busy: z.boolean(),
+    control: z.nullish(zComputerControl),
+    last_error: z.nullish(z.string()),
+    pending_input: z.array(zInputRequest),
+    restarts: z.int().check(z.gte(0), z.maximum(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })),
+    settled_at: z.nullish(z.int()),
+    skill_drafts: z.array(zSkillDraft),
+    state: zRunState
+});
+
 export const zAgent = z.object({
     avatar: zAvatar,
     created_at: z.int(),
@@ -687,6 +726,14 @@ export const zAgent = z.object({
     status: zAgentStatus,
     subtask: z.nullish(zSubtask),
     updated_at: z.int()
+});
+
+/**
+ * One agent's status, on the stream of every agent.
+ */
+export const zAgentStatusEvent = z.object({
+    agent_id: z.string(),
+    status: zAgentStatus
 });
 
 /**
@@ -720,6 +767,11 @@ export const zTriggerKind = z.enum([
 
 export const zTriggerRunResponse = z.object({
     result: z.string()
+});
+
+export const zTypeProtectedRequest = z.object({
+    session: z.nullish(z.string()),
+    text: z.string()
 });
 
 /**
@@ -963,6 +1015,38 @@ export const zSleepComputerPath = z.object({
 
 export const zSleepComputerResponse = zComputer;
 
+export const zStartTeachBody = zStartTeachRequest;
+
+export const zStartTeachPath = z.object({
+    id: z.string()
+});
+
+export const zStartTeachResponse = zComputerControl;
+
+export const zPauseTeachBody = zPauseTeachRequest;
+
+export const zPauseTeachPath = z.object({
+    id: z.string()
+});
+
+export const zPauseTeachResponse = z.void();
+
+export const zStopTeachBody = zStopTeachRequest;
+
+export const zStopTeachPath = z.object({
+    id: z.string()
+});
+
+export const zStopTeachResponse = z.void();
+
+export const zTypeProtectedBody = zTypeProtectedRequest;
+
+export const zTypeProtectedPath = z.object({
+    id: z.string()
+});
+
+export const zTypeProtectedResponse = z.void();
+
 export const zWakeComputerPath = z.object({
     id: z.string()
 });
@@ -1014,6 +1098,22 @@ export const zSendMessagePath = z.object({
 });
 
 export const zSendMessageResponse2 = zSendMessageResponse;
+
+export const zDiscardSkillDraftPath = z.object({
+    id: z.string(),
+    draft_id: z.string()
+});
+
+export const zDiscardSkillDraftResponse = z.void();
+
+export const zSaveSkillDraftBody = zCreateSkillRequest;
+
+export const zSaveSkillDraftPath = z.object({
+    id: z.string(),
+    draft_id: z.string()
+});
+
+export const zSaveSkillDraftResponse = zSkill;
 
 export const zGetAgentSkillsPath = z.object({
     id: z.string()

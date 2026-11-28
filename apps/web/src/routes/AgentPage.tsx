@@ -3,6 +3,7 @@ import {
   deleteAgentMutation,
   getAgentOptions,
   getComputerOptions,
+  getComputerQueryKey,
   getAgentQueryKey,
   listAgentsQueryKey,
   problemMessage,
@@ -55,6 +56,8 @@ export function AgentPage() {
 function onAgentChanged(agent: Agent) {
   queryClient.setQueryData(getAgentQueryKey({ path: { id: agent.id } }), agent)
   void queryClient.invalidateQueries({ queryKey: listAgentsQueryKey({ path: { space_id: agent.space_id } }) })
+  // Whether Teach is available depends on the agent running and on its model.
+  void queryClient.invalidateQueries({ queryKey: getComputerQueryKey({ path: { id: agent.id } }) })
 }
 
 function AgentView({ agent }: { agent: Agent }) {
@@ -157,6 +160,7 @@ function AgentView({ agent }: { agent: Agent }) {
           takeoverPending={takeoverPending}
           open={screen != null}
           takeOnOpen={screen === 'control'}
+          teach={computer.data.teach}
           onOpenChange={(open) => setScreen(open ? 'watch' : null)}
         />
       )}

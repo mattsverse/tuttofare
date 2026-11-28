@@ -268,6 +268,50 @@ agent's panel or `POST /api/v1/agents/{id}/computer`.
   on screen: sign-ins, captchas, one-time codes. The request shows in `status.pending_input` as a `takeover`
   and waits up to an hour. Handing back control answers it with the note; answering it with a `value`
   (which also hands back control) does the same, and dismissing it declines.
+- **Teach:** a person shows the agent a task on its screen, and the agent writes it up as a skill
+  (`computers/teach.rs`). Only for agents a person made, on Docker's `tuttofare-desktop`, with a model that
+  sees images and a running agent (`teach` in `GET …/computer` says whether, and why not). `POST
+  …/computer/teach` with the task's outcome takes control and starts the recorder
+  (`computers/desktop/record.mjs`, run by `tuttofare-drive`): `ffmpeg` frames at 2 fps in a ring in
+  `/dev/shm`, clicks and keys from `xinput test-xi2`, window titles, and the element under each click in the
+  agent's Chromium. Typing into a password, one-time-code or card field there (found through frames and
+  shadow roots, by `type` and `autocomplete` tokens) is left out, as is `…/teach/type` (typed with `xdotool`
+  while the recorder ignores keys); typing whose field cannot be checked counts as secret. Such fields are
+  marked in the page (`data-tuttofare-secret`), as are password, one-time-code and card fields holding
+  anything, however it got there (pasted, filled in); a marked field, and any focused element other than a
+  plain field, editable text, a button, a link or a menu (it may hide a field in a closed shadow root;
+  Chromium is asked through CDP whether the focused element hosts one); a field hosting a closed shadow root
+  is covered with the whole page, as what it hides can draw anywhere, and another opaque one with everything
+  inside it, stays secret; a marked field also gets `autocomplete="off"`, so Chromium neither keeps its
+  value nor offers it again under the field. The field is checked again after each key, and typing whose
+  page moved the focus meanwhile (one-time-code boxes that advance by themselves) counts as secret; pastes
+  (Ctrl+V, Shift+Insert, the middle button, a menu after a right click, and any other the pages report
+  through a `paste` listener) get their destination checked too, and frames are withheld from a paste the
+  page spread over fields by moving the focus. While the browser is open, the recorder samples where the
+  marked fields of every tab and window are four times a second (`browser_secret_boxes`, in screen pixels
+  with the page's zoom accounted for), and each kept frame covers every place they had from a sample before
+  its capture to one after, and the way each moved between two samples; a frame is left out when the samples
+  do not span it, or when a page with a secret sits in its window behind more than toolbars (a side panel,
+  docked DevTools). Only the agent's Chromium can be inspected: typing anywhere else (a terminal, another
+  program), into a tab that cannot be told apart from another of the same title, or into a field that cannot
+  be checked counts as secret, and from it on no frame is kept. Typing into Chromium's own address bar is
+  logged. Clicks never read out the text of a marked field, or of the page as a whole. `…/teach/pause` stops
+  the log, and no frame captured while paused or typing protected text (nor in the second after) is kept.
+  `…/teach/stop` hands the screen back and sends the agent one prompt (`prompt` with `images`): the log and
+  at most 30 frames (taken just before clicks, Enter and window changes; clicks marked with a red box).
+  Nothing of the recording stays in the box after it ends; control that ends any other way (handed back,
+  lapsed, the computer deleted) throws it away. Each session's recording has an id that every recorder
+  action carries, so a late discard never reaches a newer recording (ids grow with time, and the box refuses
+  a start older than the newest id it saw), and a stopping session blocks a new one until it is handed back;
+  a stop may name its session (`teach.id`), so a page's late cleanup never stops a newer one. The recorder
+  lives on a 90-second lease that the person's control renewals extend, so after a restart of Tuttofare it
+  throws the recording away by itself. The `record_*` actions take turns through a lock directory in the
+  box. The agent answers with `propose_skill` (`computers/teach.ts`), which adds a draft to
+  `status.skill_drafts` (in memory, at most 5); the person edits it and saves it (`POST
+  /api/v1/agents/{id}/skill-drafts/{draft_id}/save`, as its author, turned on for the agent in the same
+  transaction; the draft is claimed first, and put back if saving fails) or discards it. A desktop made
+  before Teach has no recorder: starting answers 409 `teach_unavailable`, telling the person to make a new
+  computer.
 - **Providers:** people choose one per computer. `GET /api/v1/spaces/{space_id}/computer-providers` lists
   them and whether each works for the space right now, with what the image field means there (`image_hint`). A
   provider is a variant of `computers::provider::Provider` plus a module beside `docker.rs`; providers that
