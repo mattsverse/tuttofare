@@ -478,7 +478,7 @@ impl Computers {
 
     /// What `space_id` brings to providers that act on its own account.
     async fn credentials(&self, space_id: &str) -> ApiResult<Credentials> {
-        let key = secrets::value(
+        let key = secrets::local::value(
             &self.inner.db,
             &self.inner.cipher,
             space_id,

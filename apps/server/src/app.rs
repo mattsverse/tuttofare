@@ -15,7 +15,7 @@ use crate::connectors::Connectors;
 use crate::db::Db;
 use crate::error::ApiError;
 use crate::openapi::ApiDoc;
-use crate::secrets::Cipher;
+use crate::secrets::{Cipher, Secrets};
 use crate::triggers::Scheduler;
 
 #[derive(Clone)]
@@ -24,6 +24,8 @@ pub struct AppState {
     pub config: Config,
     pub setup: SetupGate,
     pub cipher: Cipher,
+    /// The spaces' secrets for agents, wherever each space keeps them.
+    pub secrets: Secrets,
     pub agents: Supervisor,
     pub scheduler: Scheduler,
     pub computers: Computers,

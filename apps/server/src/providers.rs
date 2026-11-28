@@ -1,11 +1,13 @@
 //! Where agents get their models.
 //!
-//! - **Built-in providers** are pi's API-key providers (see [`crate::runtime::catalog`]). Connecting
-//!   one stores its key as the space's secret named after pi's variable, such as
+//! - **Built-in providers** are pi's API-key providers (see [`crate::runtime::catalog`]). One is
+//!   connected when the space has a secret named after pi's variable, such as
 //!   `ANTHROPIC_API_KEY`, which every agent of the space receives.
 //! - **Custom providers** are OpenAI-compatible endpoints. At launch an agent's
-//!   `~/.pi/agent/models.json` is written with all of its space's endpoints. Keys go in as
-//!   environment variables (`TUTTOFARE_PROVIDER_KEY_<SLUG>`), never into the file.
+//!   `~/.pi/agent/models.json` is written with all of its space's endpoints. An endpoint's key is
+//!   one of the space's secrets, named on the endpoint, so it comes from wherever the space keeps
+//!   its secrets. Keys go in as environment variables (`TUTTOFARE_PROVIDER_KEY_<SLUG>`), never
+//!   into the file.
 
 mod routes;
 
@@ -21,7 +23,7 @@ use crate::auth::CurrentUser;
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::runtime::builtin_for;
-use crate::secrets::{self, Cipher};
+use crate::secrets::Secrets;
 
 /// pi refuses a provider without a key; keyless local servers get this placeholder.
 const NO_KEY: &str = "not-needed";
@@ -37,7 +39,9 @@ pub struct CustomProvider {
     pub name: String,
     /// Base URL of the OpenAI-compatible API, such as `http://localhost:11434/v1`.
     pub base_url: String,
-    pub has_api_key: bool,
+    /// The space's secret that holds the key, such as `OLLAMA_API_KEY`. `None` for servers
+    /// without keys.
+    pub api_key_secret: Option<String>,
     /// Model ids agents may choose.
     pub models: Vec<String>,
     pub created_at: i64,
@@ -51,7 +55,7 @@ struct Row {
     slug: String,
     name: String,
     base_url: String,
-    api_key_ciphertext: Option<String>,
+    api_key_secret: Option<String>,
     models: String,
     created_at: i64,
     updated_at: i64,
@@ -64,25 +68,12 @@ impl Row {
             slug: self.slug.clone(),
             name: self.name.clone(),
             base_url: self.base_url.clone(),
-            has_api_key: self.api_key_ciphertext.is_some(),
+            api_key_secret: self.api_key_secret.clone(),
             models: serde_json::from_str(&self.models).unwrap_or_default(),
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
     }
-
-    fn api_key(&self, cipher: &Cipher) -> Option<String> {
-        let stored = self.api_key_ciphertext.as_deref()?;
-        let key = cipher.decrypt(&key_aad(&self.space_id, &self.id), stored);
-        if key.is_none() {
-            tracing::warn!(provider = %self.id, "custom provider key does not decrypt with this server key");
-        }
-        key
-    }
-}
-
-fn key_aad(space_id: &str, id: &str) -> String {
-    format!("custom-provider:{space_id}:{id}")
 }
 
 /// The variable an agent reads a custom provider's key from.
@@ -158,6 +149,16 @@ pub(crate) fn validate_models(models: &[String]) -> ApiResult<Vec<String>> {
     Ok(clean)
 }
 
+/// The secret an endpoint's key is read from; empty means the endpoint has no key.
+pub(crate) fn validate_key_secret(name: &str) -> ApiResult<Option<String>> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    crate::secrets::validate_name(name)?;
+    Ok(Some(name.to_owned()))
+}
+
 fn validate_name(name: &str) -> ApiResult<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 {
@@ -171,13 +172,20 @@ fn validate_name(name: &str) -> ApiResult<String> {
 
 /// Checks that an agent's `provider/model` can run for `space_id`: a built-in provider must be
 /// connected, a custom one must exist.
-pub(crate) async fn check_model(db: &Db, space_id: &str, model: &str) -> ApiResult<()> {
+pub(crate) async fn check_model(
+    secrets: &Secrets,
+    db: &Db,
+    space_id: &str,
+    model: &str,
+) -> ApiResult<()> {
     let provider = model
         .split_once('/')
         .map_or(model, |(provider, _)| provider);
     if let Some(builtin) = builtin_for(provider) {
-        let connected = secrets::list(db, space_id)
+        let connected = secrets
+            .list(space_id)
             .await?
+            .secrets
             .iter()
             .any(|secret| secret.name == builtin.env_var);
         return if connected {
@@ -204,7 +212,7 @@ pub(crate) async fn check_model(db: &Db, space_id: &str, model: &str) -> ApiResu
 
 async fn rows(db: &Db, space_id: &str) -> ApiResult<Vec<Row>> {
     Ok(sqlx::query_as(
-        "SELECT id, space_id, slug, name, base_url, api_key_ciphertext, models, created_at, \
+        "SELECT id, space_id, slug, name, base_url, api_key_secret, models, created_at, \
          updated_at FROM custom_providers WHERE space_id = $1 ORDER BY name",
     )
     .bind(space_id)
@@ -214,7 +222,7 @@ async fn rows(db: &Db, space_id: &str) -> ApiResult<Vec<Row>> {
 
 async fn get_in_space(db: &Db, space_id: &str, id: &str) -> ApiResult<Row> {
     let row: Option<Row> = sqlx::query_as(
-        "SELECT id, space_id, slug, name, base_url, api_key_ciphertext, models, created_at, \
+        "SELECT id, space_id, slug, name, base_url, api_key_secret, models, created_at, \
          updated_at FROM custom_providers WHERE id = $1 AND space_id = $2",
     )
     .bind(id)
@@ -239,7 +247,7 @@ async fn get_managed(db: &Db, current: &CurrentUser, id: &str) -> ApiResult<Row>
 
 async fn get_by_slug(db: &Db, space_id: &str, slug: &str) -> ApiResult<Option<Row>> {
     Ok(sqlx::query_as(
-        "SELECT id, space_id, slug, name, base_url, api_key_ciphertext, models, created_at, \
+        "SELECT id, space_id, slug, name, base_url, api_key_secret, models, created_at, \
          updated_at FROM custom_providers WHERE space_id = $1 AND slug = $2",
     )
     .bind(space_id)
@@ -250,11 +258,11 @@ async fn get_by_slug(db: &Db, space_id: &str, slug: &str) -> ApiResult<Option<Ro
 
 async fn save(db: &Db, row: &Row, insert: bool) -> ApiResult<()> {
     let sql = if insert {
-        "INSERT INTO custom_providers (id, space_id, slug, name, base_url, api_key_ciphertext, \
+        "INSERT INTO custom_providers (id, space_id, slug, name, base_url, api_key_secret, \
          models, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
     } else {
         "UPDATE custom_providers SET space_id = $2, slug = $3, name = $4, base_url = $5, \
-         api_key_ciphertext = $6, models = $7, created_at = $8, updated_at = $9 WHERE id = $1"
+         api_key_secret = $6, models = $7, created_at = $8, updated_at = $9 WHERE id = $1"
     };
     let result = sqlx::query(sql)
         .bind(&row.id)
@@ -262,7 +270,7 @@ async fn save(db: &Db, row: &Row, insert: bool) -> ApiResult<()> {
         .bind(&row.slug)
         .bind(&row.name)
         .bind(&row.base_url)
-        .bind(&row.api_key_ciphertext)
+        .bind(&row.api_key_secret)
         .bind(&row.models)
         .bind(row.created_at)
         .bind(row.updated_at)
@@ -301,11 +309,13 @@ async fn agents_using(db: &Db, space_id: &str, slug: &str) -> ApiResult<Vec<Stri
 
 /// The `models.json` and environment an agent of `space_id` running `model` needs for the space's
 /// custom providers. `None` when the space has none.
+///
+/// `secrets` is the agent's environment from the space's secrets, where endpoint keys are looked up.
 pub(crate) async fn agent_config(
     db: &Db,
-    cipher: &Cipher,
     space_id: &str,
     model: &str,
+    secrets: &[(String, String)],
 ) -> ApiResult<(Option<Value>, Vec<(String, String)>)> {
     let rows = rows(db, space_id).await?;
     if rows.is_empty() {
@@ -334,10 +344,26 @@ pub(crate) async fn agent_config(
                 "models": models.iter().map(|id| json!({"id": id, "name": id})).collect::<Vec<_>>(),
             }),
         );
-        env.push((
-            env_var,
-            row.api_key(cipher).unwrap_or_else(|| NO_KEY.to_owned()),
-        ));
+        let key = match row.api_key_secret.as_deref() {
+            None => None,
+            Some(name) => {
+                let key = secrets
+                    .iter()
+                    .find_map(|(found, value)| (found == name).then(|| value.clone()));
+                // The agent's own endpoint must have its key; others only get a placeholder.
+                if key.is_none() && row.slug == agent_provider {
+                    return Err(ApiError::Unavailable(
+                        "missing_key_secret",
+                        format!(
+                            "The key of {} is missing: the space has no secret {name}.",
+                            row.name
+                        ),
+                    ));
+                }
+                key
+            }
+        };
+        env.push((env_var, key.unwrap_or_else(|| NO_KEY.to_owned())));
     }
     Ok((Some(json!({"providers": providers})), env))
 }

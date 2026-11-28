@@ -113,17 +113,18 @@ async fn custom_endpoints_reach_agents() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(problem["code"], "reserved_provider_id");
 
+    // The key is one of the space's secrets, named on the endpoint.
+    app.put_secret("LOCAL_API_KEY", "sk-local").await;
     let (status, created) = app
         .call(
             "POST",
             &app.s("/custom-providers"),
-            Some(json!({"name": "Local box", "slug": "local", "base_url": format!("{base_url}/"), "api_key": "sk-local", "models": ["qwen3"]})),
+            Some(json!({"name": "Local box", "slug": "local", "base_url": format!("{base_url}/"), "api_key_secret": "LOCAL_API_KEY", "models": ["qwen3"]})),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["base_url"], base_url);
-    assert_eq!(created["has_api_key"], true);
-    assert!(!created.to_string().contains("sk-local"));
+    assert_eq!(created["api_key_secret"], "LOCAL_API_KEY");
     let provider_id = created["id"].as_str().unwrap().to_owned();
 
     let (status, problem) = app
@@ -187,7 +188,7 @@ async fn custom_endpoints_reach_agents() {
         .call(
             "PATCH",
             &format!("/api/v1/custom-providers/{provider_id}"),
-            Some(json!({"models": ["qwen3", "mistral-small"], "api_key": ""})),
+            Some(json!({"models": ["qwen3", "mistral-small"], "api_key_secret": ""})),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -209,6 +210,35 @@ async fn custom_endpoints_reach_agents() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn endpoint_keys_are_named_secrets() {
+    let app = test_app().await;
+    for name in ["PATH", "lower", "BOAT_API_KEY"] {
+        let (status, problem) = app
+            .call(
+                "POST",
+                &app.s("/custom-providers"),
+                Some(json!({"name": "Box", "slug": "box", "base_url": "http://x/v1", "api_key_secret": name})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+        assert!(
+            problem["code"].as_str().unwrap().ends_with("secret_name")
+                || problem["code"] == "managed_secret",
+            "{problem}"
+        );
+    }
+    let (status, created) = app
+        .call(
+            "POST",
+            &app.s("/custom-providers"),
+            Some(json!({"name": "Box", "slug": "box", "base_url": "http://x/v1", "api_key_secret": " "})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert!(created["api_key_secret"].is_null());
 }
 
 #[tokio::test]
@@ -240,12 +270,32 @@ async fn probes_openai_compatible_endpoints() {
         "{problem}"
     );
 
-    // A saved endpoint probes with its stored key.
+    // A secret's value, before the endpoint is saved.
+    let (status, problem) = app
+        .call(
+            "POST",
+            &app.s("/custom-providers/probe"),
+            Some(json!({"base_url": base_url, "api_key_secret": "LOCAL_API_KEY"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(problem["code"], "missing_key_secret");
+    app.put_secret("LOCAL_API_KEY", "sk-local").await;
+    let (status, probed) = app
+        .call(
+            "POST",
+            &app.s("/custom-providers/probe"),
+            Some(json!({"base_url": base_url, "api_key_secret": "LOCAL_API_KEY"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{probed}");
+
+    // A saved endpoint probes with its secret.
     let (_, created) = app
         .call(
             "POST",
             &app.s("/custom-providers"),
-            Some(json!({"name": "Local", "slug": "local", "base_url": base_url, "api_key": "sk-local"})),
+            Some(json!({"name": "Local", "slug": "local", "base_url": base_url, "api_key_secret": "LOCAL_API_KEY"})),
         )
         .await;
     let (status, probed) = app

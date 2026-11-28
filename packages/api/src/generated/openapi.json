@@ -133,6 +133,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The space's secret manager cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -2721,6 +2731,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The space's secret manager cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -3480,6 +3500,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The space's secret manager cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -3844,13 +3874,13 @@
         }
       }
     },
-    "/api/v1/spaces/{space_id}/secrets": {
+    "/api/v1/spaces/{space_id}/secret-source": {
       "get": {
         "tags": [
           "secrets"
         ],
-        "summary": "The space's secrets. Values are never returned. Owners only.",
-        "operationId": "listSecrets",
+        "summary": "Where the space's agents get their secrets. Owners only.",
+        "operationId": "getSecretSource",
         "parameters": [
           {
             "name": "space_id",
@@ -3866,10 +3896,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Secret"
-                  }
+                  "$ref": "#/components/schemas/SecretSource"
                 }
               }
             }
@@ -3893,6 +3920,169 @@
             }
           }
         }
+      },
+      "put": {
+        "tags": [
+          "secrets"
+        ],
+        "summary": "Reads the space's secrets from a secret manager from now on, read-only, once it answers with\nthese settings. The manager becomes the only source: the space's local secrets are deleted,\nand running agents restart with the manager's. Owners only.",
+        "operationId": "putSecretSource",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutSecretSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutSecretSourceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid settings, or the manager refused them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "secrets"
+        ],
+        "summary": "Stops reading the space's secrets from a secret manager. The space then keeps its secrets on\nthis server and has none until owners add them; running agents restart without the manager's.\nOwners only.",
+        "operationId": "deleteSecretSource",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No secret manager is connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spaces/{space_id}/secrets": {
+      "get": {
+        "tags": [
+          "secrets"
+        ],
+        "summary": "The space's secrets and where they come from. Values are never returned. Owners only.",
+        "operationId": "listSecrets",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretList"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The space's secret manager cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/spaces/{space_id}/secrets/{name}": {
@@ -3900,7 +4090,7 @@
         "tags": [
           "secrets"
         ],
-        "summary": "Creates or replaces a secret of the space. Running agents see the new value after a restart.\nOwners only.",
+        "summary": "Creates or replaces a secret of the space. Running agents see the new value after a restart.\nOwners only, and only for spaces that keep their secrets on this server.",
         "operationId": "putSecret",
         "parameters": [
           {
@@ -3967,6 +4157,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The space reads its secrets from a secret manager",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       },
@@ -3974,7 +4174,7 @@
         "tags": [
           "secrets"
         ],
-        "summary": "Deletes a secret of the space. Owners only.",
+        "summary": "Deletes a secret of the space. Owners only, and only for spaces that keep their secrets on\nthis server.",
         "operationId": "deleteSecret",
         "parameters": [
           {
@@ -4016,6 +4216,16 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The space reads its secrets from a secret manager",
             "content": {
               "application/json": {
                 "schema": {
@@ -5179,11 +5389,12 @@
           "base_url"
         ],
         "properties": {
-          "api_key": {
+          "api_key_secret": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The space's secret that holds the key, such as `OLLAMA_API_KEY`. Omit it, or leave it\nempty, for servers without keys."
           },
           "base_url": {
             "type": "string"
@@ -5312,12 +5523,18 @@
           "slug",
           "name",
           "base_url",
-          "has_api_key",
           "models",
           "created_at",
           "updated_at"
         ],
         "properties": {
+          "api_key_secret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The space's secret that holds the key, such as `OLLAMA_API_KEY`. `None` for servers\nwithout keys."
+          },
           "base_url": {
             "type": "string",
             "description": "Base URL of the OpenAI-compatible API, such as `http://localhost:11434/v1`."
@@ -5325,9 +5542,6 @@
           "created_at": {
             "type": "integer",
             "format": "int64"
-          },
-          "has_api_key": {
-            "type": "boolean"
           },
           "id": {
             "type": "string"
@@ -5398,6 +5612,39 @@
           },
           "version": {
             "type": "string"
+          }
+        }
+      },
+      "InfisicalConfig": {
+        "type": "object",
+        "description": "Where a space's secrets are in Infisical. Holds no secret.",
+        "required": [
+          "site_url",
+          "project_id",
+          "environment",
+          "secret_path",
+          "client_id"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "The machine identity's Universal Auth client ID."
+          },
+          "environment": {
+            "type": "string",
+            "description": "The environment's slug, such as `prod`."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "The project's id (Project Settings)."
+          },
+          "secret_path": {
+            "type": "string",
+            "description": "The folder, such as `/` or `/agents`. Subfolders are not read."
+          },
+          "site_url": {
+            "type": "string",
+            "description": "Infisical's address, such as `https://app.infisical.com`, `https://eu.infisical.com` or a\nself-hosted instance."
           }
         }
       },
@@ -5606,9 +5853,15 @@
       },
       "ProbeModelsRequest": {
         "type": "object",
-        "description": "Where to look for models: a URL and key, or a saved endpoint's (its stored key is used when\n`api_key` is omitted).",
+        "description": "Where to look for models: a URL and a key, or a saved endpoint's. The key is `api_key` when\ngiven, else the value of the space's secret `api_key_secret`, else the saved endpoint's.",
         "properties": {
           "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "api_key_secret": {
             "type": [
               "string",
               "null"
@@ -5732,7 +5985,8 @@
       "ProvidersResponse": {
         "type": "object",
         "required": [
-          "providers"
+          "providers",
+          "secret_source"
         ],
         "properties": {
           "catalog_error": {
@@ -5747,6 +6001,17 @@
             "items": {
               "$ref": "#/components/schemas/ProviderOption"
             }
+          },
+          "secret_source": {
+            "$ref": "#/components/schemas/SecretSourceKind",
+            "description": "Where the space keeps the secrets built-in providers' keys are read from. Keys of an\nexternal source are added there, not in Tuttofare."
+          },
+          "secret_source_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the space's secret manager could not be read; built-in providers then show as not\nconnected."
           }
         }
       },
@@ -5758,6 +6023,71 @@
         "properties": {
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "PutSecretSourceRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "An Infisical project, read as a machine identity with Universal Auth.",
+            "required": [
+              "project_id",
+              "environment",
+              "client_id",
+              "kind"
+            ],
+            "properties": {
+              "client_id": {
+                "type": "string"
+              },
+              "client_secret": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The identity's client secret. Omit it to keep the one already stored."
+              },
+              "environment": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "infisical"
+                ]
+              },
+              "project_id": {
+                "type": "string"
+              },
+              "secret_path": {
+                "type": "string",
+                "description": "Defaults to `/`."
+              },
+              "site_url": {
+                "type": "string",
+                "description": "Defaults to `https://app.infisical.com`."
+              }
+            }
+          }
+        ],
+        "description": "An external secret manager to read the space's secrets from."
+      },
+      "PutSecretSourceResponse": {
+        "type": "object",
+        "required": [
+          "source",
+          "deleted_local_secrets"
+        ],
+        "properties": {
+          "deleted_local_secrets": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of the space's local secrets were deleted, now that the source holds them.",
+            "minimum": 0
+          },
+          "source": {
+            "$ref": "#/components/schemas/SecretSource"
           }
         }
       },
@@ -5790,24 +6120,95 @@
         "type": "object",
         "description": "A secret's metadata. The value is never returned.",
         "required": [
-          "name",
-          "created_at",
-          "updated_at"
+          "name"
         ],
         "properties": {
           "created_at": {
-            "type": "integer",
-            "format": "int64"
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`None` when the source does not say, as for secrets Infisical imports from elsewhere."
           },
           "name": {
             "type": "string",
             "description": "The environment variable agents see, such as `ANTHROPIC_API_KEY`."
           },
           "updated_at": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64"
           }
         }
+      },
+      "SecretList": {
+        "type": "object",
+        "description": "The space's secrets for agents and where they come from.",
+        "required": [
+          "source",
+          "secrets",
+          "skipped"
+        ],
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Secret"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkippedSecret"
+            },
+            "description": "Secrets of an external source that agents do not get, such as `PATH` or a name that is not\nan environment variable. Always empty for `local`."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SecretSourceKind"
+          }
+        }
+      },
+      "SecretSource": {
+        "type": "object",
+        "description": "The space's source, as owners see it. Credentials are never returned.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "infisical": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InfisicalConfig",
+                "description": "Set when `kind` is `infisical`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SecretSourceKind"
+          },
+          "updated_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the source was connected or last changed; `None` for `local`."
+          }
+        }
+      },
+      "SecretSourceKind": {
+        "type": "string",
+        "description": "Where the space's agents get their secrets.",
+        "enum": [
+          "local",
+          "infisical"
+        ]
       },
       "SendMessageRequest": {
         "type": "object",
@@ -6031,6 +6432,22 @@
           "updated_at": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "SkippedSecret": {
+        "type": "object",
+        "description": "A secret of an external source that agents do not get, and why.",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },
@@ -6505,9 +6922,9 @@
       },
       "UpdateCustomProviderRequest": {
         "type": "object",
-        "description": "Changes to an endpoint. Omitted fields keep their value; an empty `api_key` removes the key.",
+        "description": "Changes to an endpoint. Omitted fields keep their value; an empty `api_key_secret` removes the\nkey.",
         "properties": {
-          "api_key": {
+          "api_key_secret": {
             "type": [
               "string",
               "null"

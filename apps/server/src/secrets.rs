@@ -1,12 +1,20 @@
 //! Per-space secrets, such as provider API keys, handed to that space's agents as environment
 //! variables.
 //!
-//! Values are encrypted with XChaCha20-Poly1305 under a server key (`TUTTOFARE_SECRET_KEY`, or a
-//! key file created on first start). The space and name are bound as associated data, so a
-//! ciphertext copied to another row does not decrypt. Values are write-only through the API.
+//! A space keeps them in one place ([`Secrets`]): this server's database ([`local`]), or an
+//! external secret manager such as Infisical, which is then the only source and read-only.
+//!
+//! Local values, and the credentials of external sources, are encrypted with XChaCha20-Poly1305
+//! under a server key (`TUTTOFARE_SECRET_KEY`, or a key file created on first start). The space
+//! and name are bound as associated data, so a ciphertext copied to another row does not decrypt.
+//! Values are write-only through the API.
 
+mod infisical;
+pub(crate) mod local;
 mod routes;
+mod source;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,7 +26,10 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::Serialize;
 use utoipa::ToSchema;
 
+pub use infisical::InfisicalConfig;
 pub use routes::router;
+use source::External;
+pub use source::{SecretSource, SecretSourceKind};
 
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
@@ -177,26 +188,43 @@ fn associated_data(space_id: &str, name: &str) -> String {
 pub struct Secret {
     /// The environment variable agents see, such as `ANTHROPIC_API_KEY`.
     pub name: String,
-    pub created_at: i64,
-    pub updated_at: i64,
+    /// `None` when the source does not say, as for secrets Infisical imports from elsewhere.
+    pub created_at: Option<i64>,
+    pub updated_at: Option<i64>,
 }
 
-/// Checks a secret name: an upper-case environment variable that does not shadow one the server
-/// sets, and is not one the server keeps for itself ([`SERVER_ONLY`]).
-pub(crate) fn validate_name(name: &str) -> ApiResult<()> {
+/// A secret of an external source that agents do not get, and why.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SkippedSecret {
+    pub name: String,
+    pub reason: String,
+}
+
+/// The space's secrets for agents and where they come from.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SecretList {
+    pub source: SecretSourceKind,
+    pub secrets: Vec<Secret>,
+    /// Secrets of an external source that agents do not get, such as `PATH` or a name that is not
+    /// an environment variable. Always empty for `local`.
+    pub skipped: Vec<SkippedSecret>,
+}
+
+/// Why `name` cannot be a secret agents get: `(code, reason)`.
+fn name_problem(name: &str) -> Option<(&'static str, String)> {
     let valid_shape = (1..=64).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
         && name
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
     if !valid_shape {
-        return Err(ApiError::BadRequest(
+        return Some((
             "invalid_secret_name",
             "Use an environment variable name: A-Z, 0-9 and _, such as ANTHROPIC_API_KEY.".into(),
         ));
     }
     if SERVER_ONLY.contains(&name) {
-        return Err(ApiError::BadRequest(
+        return Some((
             "managed_secret",
             format!("{name} is managed in Settings, Computers."),
         ));
@@ -206,139 +234,279 @@ pub(crate) fn validate_name(name: &str) -> ApiResult<()> {
             .iter()
             .any(|prefix| name.starts_with(prefix))
     {
-        return Err(ApiError::BadRequest(
+        return Some((
             "reserved_secret_name",
             format!("{name} is set by the server and cannot be a secret."),
         ));
     }
-    Ok(())
+    None
 }
 
-#[derive(sqlx::FromRow)]
-struct SecretRow {
-    name: String,
-    created_at: i64,
-    updated_at: i64,
+/// Checks a secret name: an upper-case environment variable that does not shadow one the server
+/// sets, and is not one the server keeps for itself ([`SERVER_ONLY`]).
+pub(crate) fn validate_name(name: &str) -> ApiResult<()> {
+    match name_problem(name) {
+        Some((code, reason)) => Err(ApiError::BadRequest(code, reason)),
+        None => Ok(()),
+    }
 }
 
-/// The person's secrets for agents: every one except the [`SERVER_ONLY`] ones, which are managed
-/// where they are used.
-pub(crate) async fn list(db: &Db, space_id: &str) -> ApiResult<Vec<Secret>> {
-    let rows: Vec<SecretRow> = sqlx::query_as(
-        "SELECT name, created_at, updated_at FROM secrets WHERE space_id = $1 ORDER BY name",
-    )
-    .bind(space_id)
-    .fetch_all(db.pool())
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|row| !SERVER_ONLY.contains(&row.name.as_str()))
-        .map(|row| Secret {
-            name: row.name,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-        })
-        .collect())
-}
-
-/// Creates or replaces a secret.
-pub(crate) async fn put(
-    db: &Db,
-    cipher: &Cipher,
-    space_id: &str,
-    name: &str,
-    value: &str,
-) -> ApiResult<Secret> {
-    let ciphertext = cipher.encrypt(&associated_data(space_id, name), value);
-    let now = now_millis();
-    sqlx::query(
-        "INSERT INTO secrets (id, space_id, name, ciphertext, created_at, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $5) \
-         ON CONFLICT (space_id, name) DO UPDATE SET ciphertext = $4, updated_at = $5",
-    )
-    .bind(uuid::Uuid::now_v7().to_string())
-    .bind(space_id)
-    .bind(name)
-    .bind(&ciphertext)
-    .bind(now)
-    .execute(db.pool())
-    .await?;
-    let created_at: i64 =
-        sqlx::query_scalar("SELECT created_at FROM secrets WHERE space_id = $1 AND name = $2")
-            .bind(space_id)
-            .bind(name)
-            .fetch_one(db.pool())
-            .await?;
-    Ok(Secret {
-        name: name.to_owned(),
-        created_at,
-        updated_at: now,
-    })
-}
-
-pub(crate) async fn delete(db: &Db, space_id: &str, name: &str) -> ApiResult<bool> {
-    let result = sqlx::query("DELETE FROM secrets WHERE space_id = $1 AND name = $2")
-        .bind(space_id)
-        .bind(name)
-        .execute(db.pool())
-        .await?;
-    Ok(result.rows_affected() > 0)
-}
-
-/// Secrets only the server uses, on the space's behalf, and never gives to agents: a boat.dev key
-/// or sign-in would let an agent create and delete machines on the space's account.
+/// Secrets only the server uses, on the space's behalf, and never gives to agents.
+///
+/// A boat.dev key or sign-in would let an agent create and delete machines on the space's account.
+/// They are always kept in [`local`], whatever the space's source.
 pub const SERVER_ONLY: &[&str] = &[
     crate::computers::BOAT_API_KEY_SECRET,
     crate::computers::BOAT_TOKENS_SECRET,
 ];
 
-/// One secret's value, or `None` when there is none or it no longer decrypts.
-pub(crate) async fn value(
-    db: &Db,
-    cipher: &Cipher,
-    space_id: &str,
-    name: &str,
-) -> ApiResult<Option<String>> {
-    let ciphertext: Option<String> =
-        sqlx::query_scalar("SELECT ciphertext FROM secrets WHERE space_id = $1 AND name = $2")
-            .bind(space_id)
-            .bind(name)
-            .fetch_optional(db.pool())
-            .await?;
-    Ok(ciphertext.and_then(|ciphertext| {
-        let value = cipher.decrypt(&associated_data(space_id, name), &ciphertext);
-        if value.is_none() {
-            tracing::warn!(%space_id, %name, "secret does not decrypt with this server key");
-        }
-        value
-    }))
+/// What an external source holds, split into what agents get and what they do not.
+struct Read {
+    /// `(secret, value)`, by name.
+    usable: Vec<(Secret, String)>,
+    skipped: Vec<SkippedSecret>,
 }
 
-/// Every secret of `space_id` as `(name, value)`, for an agent's environment, except the
-/// [`SERVER_ONLY`] ones. A value that no longer decrypts (the server key changed) is skipped with a
-/// warning.
-pub(crate) async fn environment(
-    db: &Db,
-    cipher: &Cipher,
-    space_id: &str,
-) -> ApiResult<Vec<(String, String)>> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT name, ciphertext FROM secrets WHERE space_id = $1 ORDER BY name")
-            .bind(space_id)
-            .fetch_all(db.pool())
-            .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|(name, _)| !SERVER_ONLY.contains(&name.as_str()))
-        .filter_map(|(name, ciphertext)| {
-            if let Some(value) = cipher.decrypt(&associated_data(space_id, &name), &ciphertext) {
-                Some((name, value))
-            } else {
-                tracing::warn!(%space_id, %name, "secret does not decrypt with this server key");
-                None
-            }
+/// The space's secrets for agents, from wherever the space keeps them: this server's database,
+/// or an external secret manager that is then the only source and read-only.
+#[derive(Clone)]
+pub struct Secrets {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    db: Db,
+    cipher: Cipher,
+    infisical: infisical::Client,
+    /// See [`Secrets::gate`].
+    gates: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secrets").finish_non_exhaustive()
+    }
+}
+
+impl Secrets {
+    /// # Errors
+    ///
+    /// When the HTTP client for external sources cannot be built.
+    pub fn new(db: Db, cipher: Cipher) -> reqwest::Result<Self> {
+        Ok(Self {
+            inner: Arc::new(Inner {
+                db,
+                cipher,
+                infisical: infisical::Client::new()?,
+                gates: std::sync::Mutex::default(),
+            }),
         })
-        .collect())
+    }
+
+    async fn external(&self, space_id: &str) -> ApiResult<Option<External>> {
+        source::external(&self.inner.db, &self.inner.cipher, space_id).await
+    }
+
+    /// Reads an external source. `space_id` keys its cached sign-in; `None` checks new settings.
+    async fn read(
+        &self,
+        space_id: Option<&str>,
+        external: &External,
+    ) -> Result<Read, infisical::Error> {
+        let fetched = match external {
+            External::Infisical {
+                config,
+                client_secret,
+            } => {
+                self.inner
+                    .infisical
+                    .fetch(space_id, config, client_secret)
+                    .await?
+            }
+        };
+        let mut read = Read {
+            usable: Vec::new(),
+            skipped: Vec::new(),
+        };
+        for secret in fetched {
+            let reason = name_problem(&secret.name).map(|(_, reason)| reason);
+            match (reason, secret.value) {
+                (Some(reason), _) => read.skipped.push(SkippedSecret {
+                    name: secret.name,
+                    reason,
+                }),
+                (None, None) => read.skipped.push(SkippedSecret {
+                    name: secret.name,
+                    reason: format!(
+                        "{} hides its value from this machine identity.",
+                        external.kind().label()
+                    ),
+                }),
+                (None, Some(value)) => read.usable.push((
+                    Secret {
+                        name: secret.name,
+                        created_at: secret.created_at,
+                        updated_at: secret.updated_at,
+                    },
+                    value,
+                )),
+            }
+        }
+        Ok(read)
+    }
+
+    /// Where the space's secrets come from. Does not decrypt the source's credential, so it
+    /// answers even when that credential is unreadable.
+    pub(crate) async fn source_kind(&self, space_id: &str) -> ApiResult<SecretSourceKind> {
+        Ok(source::view(&self.inner.db, space_id).await?.kind)
+    }
+
+    /// Held while the space's local secrets change or its source changes, so a local write
+    /// cannot slip in after connecting a source has cleared them.
+    async fn gate(&self, space_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = Arc::clone(
+            self.inner
+                .gates
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(space_id.to_owned())
+                .or_default(),
+        );
+        gate.lock_owned().await
+    }
+
+    /// The space's secrets for agents, without values.
+    ///
+    /// # Errors
+    ///
+    /// `secret_source_unavailable` when an external source cannot be read.
+    pub(crate) async fn list(&self, space_id: &str) -> ApiResult<SecretList> {
+        let Some(external) = self.external(space_id).await? else {
+            return Ok(SecretList {
+                source: SecretSourceKind::Local,
+                secrets: local::list(&self.inner.db, space_id).await?,
+                skipped: Vec::new(),
+            });
+        };
+        let read = self
+            .read(Some(space_id), &external)
+            .await
+            .map_err(|error| error.unavailable())?;
+        Ok(SecretList {
+            source: external.kind(),
+            secrets: read.usable.into_iter().map(|(secret, _)| secret).collect(),
+            skipped: read.skipped,
+        })
+    }
+
+    /// Every secret of the space as `(name, value)`, for an agent's environment, except the
+    /// [`SERVER_ONLY`] ones.
+    ///
+    /// # Errors
+    ///
+    /// `secret_source_unavailable` when an external source cannot be read: an agent must not
+    /// start without its secrets.
+    pub(crate) async fn environment(&self, space_id: &str) -> ApiResult<Vec<(String, String)>> {
+        let Some(external) = self.external(space_id).await? else {
+            return local::environment(&self.inner.db, &self.inner.cipher, space_id).await;
+        };
+        let read = self
+            .read(Some(space_id), &external)
+            .await
+            .map_err(|error| error.unavailable())?;
+        Ok(read
+            .usable
+            .into_iter()
+            .map(|(secret, value)| (secret.name, value))
+            .collect())
+    }
+
+    /// One secret's value, as agents would get it.
+    pub(crate) async fn value(&self, space_id: &str, name: &str) -> ApiResult<Option<String>> {
+        if self.external(space_id).await?.is_none() {
+            if SERVER_ONLY.contains(&name) {
+                return Ok(None);
+            }
+            return local::value(&self.inner.db, &self.inner.cipher, space_id, name).await;
+        }
+        Ok(self
+            .environment(space_id)
+            .await?
+            .into_iter()
+            .find_map(|(found, value)| (found == name).then_some(value)))
+    }
+
+    /// Refuses changes to the secrets of a space with an external source.
+    async fn require_local(&self, space_id: &str) -> ApiResult<()> {
+        self.external(space_id).await?.map_or(Ok(()), |external| {
+            Err(ApiError::Conflict(
+                "read_only_secret_source",
+                format!(
+                    "This space reads its secrets from {}. Change them there.",
+                    external.kind().label()
+                ),
+            ))
+        })
+    }
+
+    /// Creates or replaces a local secret.
+    ///
+    /// # Errors
+    ///
+    /// `read_only_secret_source` when the space reads its secrets from elsewhere.
+    pub(crate) async fn put(&self, space_id: &str, name: &str, value: &str) -> ApiResult<Secret> {
+        let _gate = self.gate(space_id).await;
+        self.require_local(space_id).await?;
+        local::put(&self.inner.db, &self.inner.cipher, space_id, name, value).await
+    }
+
+    /// Deletes a local secret; `false` when there was none.
+    ///
+    /// # Errors
+    ///
+    /// `read_only_secret_source` when the space reads its secrets from elsewhere.
+    pub(crate) async fn delete(&self, space_id: &str, name: &str) -> ApiResult<bool> {
+        let _gate = self.gate(space_id).await;
+        self.require_local(space_id).await?;
+        local::delete(&self.inner.db, space_id, name).await
+    }
+
+    /// The space's source, without credentials.
+    pub(crate) async fn source(&self, space_id: &str) -> ApiResult<SecretSource> {
+        source::view(&self.inner.db, space_id).await
+    }
+
+    /// Makes `external` the space's only source once it answers, and deletes the space's local
+    /// agent secrets. Returns how many went.
+    ///
+    /// # Errors
+    ///
+    /// `secret_source_rejected` when the source cannot be read with these settings.
+    async fn connect(&self, space_id: &str, external: &External) -> ApiResult<u64> {
+        self.read(None, external)
+            .await
+            .map_err(|error| error.rejected())?;
+        let _gate = self.gate(space_id).await;
+        let cleared = source::save(
+            &self.inner.db,
+            &self.inner.cipher,
+            space_id,
+            external,
+            now_millis(),
+        )
+        .await?;
+        self.inner.infisical.forget(space_id);
+        Ok(cleared)
+    }
+
+    /// Goes back to local secrets, of which the space then has none. `false` when it had no
+    /// external source.
+    pub(crate) async fn disconnect(&self, space_id: &str) -> ApiResult<bool> {
+        let _gate = self.gate(space_id).await;
+        let deleted = source::delete(&self.inner.db, space_id).await?;
+        self.inner.infisical.forget(space_id);
+        Ok(deleted)
+    }
 }
 
 #[cfg(test)]

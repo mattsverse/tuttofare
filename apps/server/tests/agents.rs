@@ -34,7 +34,9 @@ async fn secrets_are_write_only() {
     assert_eq!(secret["name"], "ANTHROPIC_API_KEY");
 
     let (_, list) = app.call("GET", &app.s("/secrets"), None).await;
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list["source"], "local");
+    assert_eq!(list["secrets"].as_array().unwrap().len(), 1);
+    assert_eq!(list["skipped"], json!([]));
     assert!(!list.to_string().contains("sk-test"));
 
     let (status, problem) = app

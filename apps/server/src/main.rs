@@ -12,7 +12,7 @@ use tuttofare_server::config::{ComputerArgs, Config, DatabaseArgs, RuntimeArgs, 
 use tuttofare_server::connectors::Connectors;
 use tuttofare_server::db::Db;
 use tuttofare_server::runtime::Runtime;
-use tuttofare_server::secrets::Cipher;
+use tuttofare_server::secrets::{Cipher, Secrets};
 use tuttofare_server::triggers::Scheduler;
 
 #[derive(Parser)]
@@ -120,10 +120,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let computers = Computers::new(db.clone(), cipher.clone(), Providers::new(&computers));
             let connectors = Connectors::new(db.clone(), cipher.clone(), &config.origin)?;
             connectors.set_catalog_url(&serve.connector_catalog);
+            let secrets = Secrets::new(db.clone(), cipher.clone())?;
             let agents = Supervisor::new(
                 db.clone(),
                 runtime,
-                cipher.clone(),
+                secrets.clone(),
                 scheduler.clone(),
                 computers.clone(),
                 connectors.clone(),
@@ -146,6 +147,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 config,
                 setup,
                 cipher,
+                secrets,
                 agents: agents.clone(),
                 scheduler,
                 computers,

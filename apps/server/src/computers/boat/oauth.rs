@@ -412,7 +412,7 @@ impl OAuth {
                 fail("Could not save the sign-in.".to_owned())
             })?;
         lock(&self.inner.backoff).remove(&flow.space_id);
-        secrets::delete(&self.inner.db, &flow.space_id, super::API_KEY_SECRET)
+        secrets::local::delete(&self.inner.db, &flow.space_id, super::API_KEY_SECRET)
             .await
             .map_err(|error| {
                 tracing::error!(%error, "could not remove the API key a boat sign-in replaced");
@@ -528,7 +528,7 @@ impl OAuth {
             }
             Err(TokenError::Rejected(reason)) => {
                 tracing::warn!(space = %space_id, %reason, "boat ended a sign-in");
-                secrets::delete(&self.inner.db, space_id, TOKENS_SECRET)
+                secrets::local::delete(&self.inner.db, space_id, TOKENS_SECRET)
                     .await
                     .map_err(|error| stored(&error))?;
                 Err(ProviderError::Unavailable(
@@ -585,7 +585,7 @@ impl OAuth {
     /// sign-ins wait for.
     pub(crate) async fn replace_with_key(&self, space_id: &str, key: &str) -> ApiResult<()> {
         let _guard = self.gate(space_id).await;
-        secrets::put(
+        secrets::local::put(
             &self.inner.db,
             &self.inner.cipher,
             space_id,
@@ -600,7 +600,7 @@ impl OAuth {
     /// replacements, sign-ins and renewals wait for.
     pub(crate) async fn disconnect(&self, space_id: &str) -> ApiResult<()> {
         let _guard = self.gate(space_id).await;
-        secrets::delete(&self.inner.db, space_id, super::API_KEY_SECRET).await?;
+        secrets::local::delete(&self.inner.db, space_id, super::API_KEY_SECRET).await?;
         self.forget(space_id).await
     }
 
@@ -610,14 +610,15 @@ impl OAuth {
         if let Some(tokens) = self.tokens(space_id).await? {
             self.revoke(&tokens).await;
         }
-        secrets::delete(&self.inner.db, space_id, TOKENS_SECRET).await?;
+        secrets::local::delete(&self.inner.db, space_id, TOKENS_SECRET).await?;
         Ok(())
     }
 
     /// The space's sign-in, when it belongs to this server's boat app.
     async fn tokens(&self, space_id: &str) -> ApiResult<Option<Tokens>> {
         let value =
-            secrets::value(&self.inner.db, &self.inner.cipher, space_id, TOKENS_SECRET).await?;
+            secrets::local::value(&self.inner.db, &self.inner.cipher, space_id, TOKENS_SECRET)
+                .await?;
         let Some(value) = value else {
             return Ok(None);
         };
@@ -644,7 +645,7 @@ impl OAuth {
         let value = serde_json::to_string(tokens).map_err(|error| {
             crate::error::ApiError::Internal(format!("could not store a boat sign-in: {error}"))
         })?;
-        secrets::put(
+        secrets::local::put(
             &self.inner.db,
             &self.inner.cipher,
             space_id,

@@ -14,6 +14,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult, Problem};
 use crate::runtime::BUILTIN_PROVIDERS;
+use crate::secrets::SecretSourceKind;
 use crate::time::now_millis;
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -63,6 +64,12 @@ pub(super) struct ProvidersResponse {
     pub providers: Vec<ProviderOption>,
     /// Set when pi's model catalog could not be loaded; built-in providers then list no models.
     pub catalog_error: Option<String>,
+    /// Where the space keeps the secrets built-in providers' keys are read from. Keys of an
+    /// external source are added there, not in Tuttofare.
+    pub secret_source: SecretSourceKind,
+    /// Set when the space's secret manager could not be read; built-in providers then show as not
+    /// connected.
+    pub secret_source_error: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -71,26 +78,30 @@ pub(super) struct CreateCustomProviderRequest {
     /// The provider part of `provider/model`, such as `ollama`. Cannot change later.
     pub slug: String,
     pub base_url: String,
-    pub api_key: Option<String>,
+    /// The space's secret that holds the key, such as `OLLAMA_API_KEY`. Omit it, or leave it
+    /// empty, for servers without keys.
+    pub api_key_secret: Option<String>,
     #[serde(default)]
     pub models: Vec<String>,
 }
 
-/// Changes to an endpoint. Omitted fields keep their value; an empty `api_key` removes the key.
+/// Changes to an endpoint. Omitted fields keep their value; an empty `api_key_secret` removes the
+/// key.
 #[derive(Deserialize, ToSchema)]
 pub(super) struct UpdateCustomProviderRequest {
     pub name: Option<String>,
     pub base_url: Option<String>,
-    pub api_key: Option<String>,
+    pub api_key_secret: Option<String>,
     pub models: Option<Vec<String>>,
 }
 
-/// Where to look for models: a URL and key, or a saved endpoint's (its stored key is used when
-/// `api_key` is omitted).
+/// Where to look for models: a URL and a key, or a saved endpoint's. The key is `api_key` when
+/// given, else the value of the space's secret `api_key_secret`, else the saved endpoint's.
 #[derive(Deserialize, ToSchema)]
 pub(super) struct ProbeModelsRequest {
     pub base_url: Option<String>,
     pub api_key: Option<String>,
+    pub api_key_secret: Option<String>,
     pub custom_provider_id: Option<String>,
 }
 
@@ -114,7 +125,12 @@ async fn list_providers(
     Path(space_id): Path<String>,
 ) -> ApiResult<Json<ProvidersResponse>> {
     crate::spaces::require_member(&state.db, &current, &space_id).await?;
-    let secrets = crate::secrets::list(&state.db, &space_id).await?;
+    let secret_source = state.secrets.source_kind(&space_id).await?;
+    let (secrets, secret_source_error) = match state.secrets.list(&space_id).await {
+        Ok(list) => (list.secrets, None),
+        Err(ApiError::Unavailable(_, detail)) => (Vec::new(), Some(detail)),
+        Err(error) => return Err(error),
+    };
     let (catalog, catalog_error) = match state.agents.runtime().catalog().await {
         Ok(catalog) => (catalog, None),
         Err(error) => {
@@ -178,6 +194,8 @@ async fn list_providers(
     Ok(Json(ProvidersResponse {
         providers,
         catalog_error,
+        secret_source,
+        secret_source_error,
     }))
 }
 
@@ -225,16 +243,13 @@ async fn create_custom_provider(
     crate::spaces::require_owner(&state.db, &current, &space_id).await?;
     let id = uuid::Uuid::now_v7().to_string();
     let now = now_millis();
-    let api_key = body
-        .api_key
-        .filter(|key| !key.is_empty())
-        .map(|key| state.cipher.encrypt(&super::key_aad(&space_id, &id), &key));
+    let api_key_secret = super::validate_key_secret(body.api_key_secret.as_deref().unwrap_or(""))?;
     let row = Row {
         slug: super::validate_slug(&body.slug)?,
         name: super::validate_name(&body.name)?,
         base_url: super::validate_base_url(&body.base_url)?,
         models: serde_json::Value::from(super::validate_models(&body.models)?).to_string(),
-        api_key_ciphertext: api_key,
+        api_key_secret,
         id,
         space_id,
         created_at: now,
@@ -275,12 +290,8 @@ async fn update_custom_provider(
     if let Some(models) = body.models {
         row.models = serde_json::Value::from(super::validate_models(&models)?).to_string();
     }
-    if let Some(key) = body.api_key {
-        row.api_key_ciphertext = (!key.is_empty()).then(|| {
-            state
-                .cipher
-                .encrypt(&super::key_aad(&row.space_id, &row.id), &key)
-        });
+    if let Some(name) = body.api_key_secret {
+        row.api_key_secret = super::validate_key_secret(&name)?;
     }
     row.updated_at = now_millis();
     super::save(&state.db, &row, false).await?;
@@ -342,6 +353,7 @@ async fn delete_custom_provider(
     responses(
         (status = OK, body = ProbeModelsResponse),
         (status = BAD_REQUEST, body = Problem, description = "The endpoint could not be reached or did not list models"),
+        (status = SERVICE_UNAVAILABLE, body = Problem, description = "The space's secret manager cannot be read"),
         (status = FORBIDDEN, body = Problem),
         (status = NOT_FOUND, body = Problem),
     )
@@ -363,11 +375,22 @@ async fn probe_models(
         // An empty URL is invalid: this returns its error.
         (None, None) => super::validate_base_url("")?,
     };
-    let api_key = body
-        .api_key
-        .clone()
-        .filter(|key| !key.is_empty())
-        .or_else(|| saved.as_ref().and_then(|row| row.api_key(&state.cipher)));
+    let secret = match body.api_key_secret.as_deref() {
+        Some(name) => super::validate_key_secret(name)?,
+        None => saved.as_ref().and_then(|row| row.api_key_secret.clone()),
+    };
+    let api_key = match (body.api_key.clone().filter(|key| !key.is_empty()), secret) {
+        (Some(key), _) => Some(key),
+        (None, Some(name)) => Some(state.secrets.value(&space_id, &name).await?.ok_or_else(
+            || {
+                ApiError::BadRequest(
+                    "missing_key_secret",
+                    format!("The space has no secret {name}. Add it first."),
+                )
+            },
+        )?),
+        (None, None) => None,
+    };
     super::probe(&base_url, api_key.as_deref())
         .await
         .map(|models| Json(ProbeModelsResponse { models }))

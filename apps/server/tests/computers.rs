@@ -568,7 +568,7 @@ async fn the_boat_key_is_not_an_ordinary_secret() {
     let app = test_app().await;
     put_boat_key(&app, common::fake_boat::KEY).await;
     let (_, secrets) = app.call("GET", &app.s("/secrets"), None).await;
-    assert_eq!(secrets, json!([]));
+    assert_eq!(secrets["secrets"], json!([]));
     for method in ["PUT", "DELETE"] {
         let (status, problem) = app
             .call(

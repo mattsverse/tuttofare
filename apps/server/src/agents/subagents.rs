@@ -263,7 +263,7 @@ pub async fn spawn(
     let model = match params.model {
         Some(model) => {
             let model = super::validate_model(&model)?;
-            crate::providers::check_model(db, &parent.space_id, &model).await?;
+            crate::providers::check_model(agents.secrets(), db, &parent.space_id, &model).await?;
             model
         }
         None => parent.model.clone(),

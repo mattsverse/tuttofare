@@ -143,7 +143,11 @@ async fn signing_in_connects_the_space() {
     assert_eq!(boat["available"], true, "{boat}");
     assert_eq!(boat["detail"], "person@boat.test");
     let (_, secrets) = app.call("GET", &app.s("/secrets"), None).await;
-    assert_eq!(secrets, json!([]), "the sign-in is not an ordinary secret");
+    assert_eq!(
+        secrets["secrets"],
+        json!([]),
+        "the sign-in is not an ordinary secret"
+    );
 
     // Computers on the space's boat account work with the sign-in.
     let agent = app.create_agent().await;
