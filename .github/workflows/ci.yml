@@ -61,6 +61,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: just lint-web
       - run: just test-web
+      - run: just build-landing
 
   build:
     runs-on: ubuntu-latest

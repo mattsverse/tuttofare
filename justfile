@@ -24,6 +24,14 @@ dev:
     trap 'kill $server 2>/dev/null || true; wait $server 2>/dev/null || true' EXIT
     cd apps/web && bun run dev
 
+# The marketing site and docs (apps/landing) on http://127.0.0.1:8899.
+landing:
+    cd apps/landing && bun run dev
+
+# Prerender the site to apps/landing/dist/client, static files for any host.
+build-landing:
+    cd apps/landing && bun run build
+
 # Postgres for local development (TUTTOFARE_POSTGRES_PORT picks the host port): `just dev-postgres` then
 # TUTTOFARE_DATABASE_URL=postgres://tuttofare:tuttofare@127.0.0.1:5432/tuttofare just dev
 dev-postgres:
@@ -57,6 +65,7 @@ test-rust:
 test-web:
     cd packages/api && bun run test
     cd apps/web && bun run test
+    cd apps/landing && bun run test
 
 lint: lint-rust lint-web
 
@@ -67,13 +76,15 @@ lint-rust:
 lint-web:
     cd apps/web && bun run lint
     cd apps/web && bun run doctor
+    cd apps/landing && bun run lint
+    cd apps/landing && bun run doctor
     cd packages/api && bun run lint
 
 fmt:
     cargo fmt
 
 # Everything CI runs (CI splits it into parallel jobs: .github/workflows/ci.yml).
-check: lint api-check test build
+check: lint api-check test build build-landing
 
 # One self-contained binary at target/release/tuttofare with the web app embedded.
 build:

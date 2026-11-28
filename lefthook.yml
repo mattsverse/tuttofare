@@ -12,6 +12,9 @@ pre-commit:
     - name: oxlint
       glob: "{apps/web,packages/api}/**/*.{ts,tsx,json}"
       run: cd apps/web && bun run lint
+    - name: oxlint-landing
+      glob: "apps/landing/**/*.{ts,tsx,json}"
+      run: cd apps/landing && bun run lint
     - name: oxlint-api
       glob: "packages/api/**/*.{ts,json}"
       run: cd packages/api && bun run lint

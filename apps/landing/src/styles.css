@@ -1,0 +1,209 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource/instrument-serif';
+@import '@fontsource/instrument-serif/400-italic.css';
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/* The app's neutral tokens (apps/web/src/index.css), plus a warm brand accent for the site. The site
+   follows the system's color scheme. */
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: oklch(0.99 0.002 75);
+  --foreground: oklch(0.16 0.005 60);
+  --card: oklch(1 0 0);
+  --muted: oklch(0.965 0.004 75);
+  --muted-foreground: oklch(0.52 0.01 60);
+  --border: oklch(0.91 0.006 75);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --brand: oklch(0.62 0.17 42);
+  --brand-soft: oklch(0.62 0.17 42 / 12%);
+  --app-bg: oklch(1 0 0);
+  --app-sidebar: oklch(0.985 0 0);
+  --app-border: oklch(0.922 0 0);
+  --app-muted: oklch(0.97 0 0);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: oklch(0.15 0.004 60);
+    --foreground: oklch(0.96 0.004 75);
+    --card: oklch(0.19 0.004 60);
+    --muted: oklch(0.22 0.005 60);
+    --muted-foreground: oklch(0.7 0.008 70);
+    --border: oklch(1 0 0 / 10%);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --brand: oklch(0.72 0.15 45);
+    --brand-soft: oklch(0.72 0.15 45 / 14%);
+    --app-bg: oklch(0.145 0 0);
+    --app-sidebar: oklch(0.205 0 0);
+    --app-border: oklch(1 0 0 / 10%);
+    --app-muted: oklch(0.269 0 0);
+  }
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --font-display: 'Instrument Serif', ui-serif, Georgia, serif;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-app: var(--app-bg);
+  --color-app-sidebar: var(--app-sidebar);
+  --color-app-border: var(--app-border);
+  --color-app-muted: var(--app-muted);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+  }
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+  ::selection {
+    background: var(--brand-soft);
+  }
+}
+
+/* Documentation pages, rendered from content/docs/*.md by lib/markdown.ts (see content-collections.ts). */
+@layer components {
+  .prose {
+    @apply min-w-0 text-[0.95rem] leading-7 break-words;
+  }
+  .prose > :first-child {
+    @apply mt-0;
+  }
+  .prose :where(p, ul, ol, table, blockquote, .code-block, .callout) {
+    @apply my-5;
+  }
+  .prose h2 {
+    @apply mt-12 mb-4 scroll-mt-24 border-t pt-8 text-2xl font-semibold tracking-tight;
+  }
+  .prose h3 {
+    @apply mt-8 mb-3 scroll-mt-24 text-lg font-semibold tracking-tight;
+  }
+  .prose :where(h2, h3) {
+    @apply relative;
+  }
+  .prose .anchor {
+    @apply absolute -left-5 font-normal text-muted-foreground no-underline opacity-0 transition-opacity;
+  }
+  .prose :where(h2, h3):hover .anchor {
+    @apply opacity-100;
+  }
+  .prose a:not(.anchor) {
+    @apply font-medium text-foreground underline decoration-brand/50 underline-offset-4 hover:decoration-brand;
+  }
+  .prose :where(ul, ol) {
+    @apply ps-6;
+  }
+  .prose ul {
+    @apply list-disc marker:text-muted-foreground;
+  }
+  .prose ol {
+    @apply list-decimal marker:text-muted-foreground;
+  }
+  .prose li + li {
+    @apply mt-1.5;
+  }
+  .prose strong {
+    @apply font-semibold;
+  }
+  .prose :not(pre) > code {
+    @apply rounded-md border bg-muted px-1.5 py-0.5 font-mono text-[0.82em];
+  }
+  .prose table {
+    @apply block w-full overflow-x-auto text-sm;
+  }
+  .prose :where(th, td) {
+    @apply border-b px-3 py-2 text-left align-top;
+  }
+  .prose th {
+    @apply font-semibold whitespace-nowrap;
+  }
+  .prose td:first-child code {
+    @apply whitespace-nowrap;
+  }
+  .prose blockquote {
+    @apply border-l-2 ps-4 text-muted-foreground;
+  }
+  .prose hr {
+    @apply my-10;
+  }
+
+  .code-block {
+    @apply relative overflow-hidden rounded-xl border bg-card;
+  }
+  .code-block pre {
+    @apply overflow-x-auto p-4 font-mono text-[0.82rem] leading-6;
+  }
+  .code-block:has(.code-lang) pre {
+    @apply pt-8;
+  }
+  .code-lang {
+    @apply absolute top-2 right-3 font-mono text-[0.7rem] text-muted-foreground uppercase select-none;
+  }
+  .shiki,
+  .shiki span {
+    color: var(--shiki-light);
+  }
+  @media (prefers-color-scheme: dark) {
+    .shiki,
+    .shiki span {
+      color: var(--shiki-dark);
+    }
+  }
+
+  .callout {
+    @apply rounded-xl border px-4 py-3 text-sm leading-6;
+  }
+  .callout > :where(p, ul, ol) {
+    @apply my-2;
+  }
+  .callout-title {
+    @apply mt-0! mb-1! text-xs font-semibold tracking-wide uppercase;
+  }
+  .callout-note,
+  .callout-important {
+    @apply border-sky-500/30 bg-sky-500/5;
+  }
+  .callout-note .callout-title,
+  .callout-important .callout-title {
+    @apply text-sky-700 dark:text-sky-300;
+  }
+  .callout-tip {
+    @apply border-emerald-500/30 bg-emerald-500/5;
+  }
+  .callout-tip .callout-title {
+    @apply text-emerald-700 dark:text-emerald-300;
+  }
+  .callout-warning {
+    @apply border-amber-500/40 bg-amber-500/5;
+  }
+  .callout-warning .callout-title {
+    @apply text-amber-700 dark:text-amber-300;
+  }
+}
+
