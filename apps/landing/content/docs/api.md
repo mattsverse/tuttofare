@@ -2,7 +2,7 @@
 title: HTTP API
 description: "Everything the web app does is an HTTP API you can call from scripts."
 group: Use
-order: 9
+order: 10
 ---
 
 The web app has no private back door: it uses the same `/api/v1` routes you can. They are described by an
