@@ -49,6 +49,9 @@ use provider::{BoatAccount, BoxSpec, BoxState, ExecOutput, ExecRequest, Provider
 /// The pi extension with the agent's computer tools. Written to the extensions of agents that
 /// have a computer.
 pub const EXTENSION: &str = include_str!("computers/computer.ts");
+/// The pi extension with the screen and browser tools. Written to the extensions of agents whose
+/// computer has a screen.
+pub const SCREEN_EXTENSION: &str = include_str!("computers/screen.ts");
 /// The pi extension with `request_takeover`. Written to the extensions of agents a person made
 /// whose computer has a screen.
 pub const TAKEOVER_EXTENSION: &str = include_str!("computers/takeover.ts");
@@ -66,6 +69,12 @@ pub const MAX_WRITE: usize = 1024 * 1024;
 const FILE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The program in a desktop box that connects its standard input and output to the VNC server.
 const SCREEN_COMMAND: &str = "tuttofare-screen";
+/// The program in a desktop box that acts on the screen and its browser for the agent.
+const DRIVE_COMMAND: &str = "tuttofare-drive";
+/// Opening a page or starting the browser can take a while.
+const DRIVE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Screenshots come back as base64 in the answer.
+const DRIVE_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Runs `$2` with bash (or sh) under coreutils `timeout` of `$1` seconds, when the box has them.
 const RUN_SCRIPT: &str = r#"shell=sh
@@ -231,6 +240,19 @@ impl Screen {
 struct Slot {
     lifecycle: tokio::sync::Mutex<()>,
     running: AtomicUsize,
+    /// Held by the agent's screen action that has its turn.
+    screen: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The turn of one screen action on a computer; the next waits until it is dropped.
+pub struct ScreenTurn {
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl std::fmt::Debug for ScreenTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenTurn").finish_non_exhaustive()
+    }
 }
 
 /// Marks a command as running in a box until dropped.
@@ -316,6 +338,19 @@ impl Computers {
                 Ok(ComputerProviderKind::Docker) => row.image == docker::DESKTOP_IMAGE,
                 Err(_) => false,
             }))
+    }
+
+    /// Whether the agent's computer has the screen tools' helper (`tuttofare-drive`): so far only
+    /// Docker's own desktop image ships it.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be read.
+    pub async fn has_screen_tools(&self, agent_id: &str) -> ApiResult<bool> {
+        Ok(self.row(agent_id).await?.is_some_and(|row| {
+            matches!(row.kind(), Ok(ComputerProviderKind::Docker))
+                && row.image == docker::DESKTOP_IMAGE
+        }))
     }
 
     /// Every provider and whether `space_id` can use it right now.
@@ -779,6 +814,70 @@ impl Computers {
             .controls
             .forget(agent_id, "the computer was deleted");
         Ok(())
+    }
+
+    /// Waits for the turn of a screen action on the agent's computer, so actions run one at a
+    /// time and each is checked right before it runs.
+    ///
+    /// # Errors
+    ///
+    /// When the agent has no computer.
+    pub async fn screen_turn(&self, agent_id: &str) -> ApiResult<ScreenTurn> {
+        let row = self.require(agent_id).await?;
+        let screen = Arc::clone(&self.slot(&row.id).screen);
+        Ok(ScreenTurn {
+            _turn: screen.lock_owned().await,
+        })
+    }
+
+    /// Runs one screen action (`tuttofare-drive`) in the box, waking it first, and returns its
+    /// answer: `{"ok": true, "text": …, "image"?: {…}}` or `{"ok": false, "error": …}`.
+    ///
+    /// # Errors
+    ///
+    /// When the agent has no computer, the provider fails, or the box has no helper.
+    pub async fn drive(
+        &self,
+        agent_id: &str,
+        action: &serde_json::Value,
+    ) -> ApiResult<serde_json::Value> {
+        let output = self
+            .exec(
+                agent_id,
+                ExecRequest {
+                    argv: vec![DRIVE_COMMAND.to_owned(), action.to_string()],
+                    stdin: None,
+                    timeout: DRIVE_TIMEOUT,
+                    output_limit: DRIVE_OUTPUT_LIMIT,
+                },
+            )
+            .await?;
+        let failed = |detail: String| ApiError::Unavailable("screen_failed", detail);
+        if output.timed_out {
+            return Err(failed(
+                "The screen did not answer in time. Try again.".into(),
+            ));
+        }
+        // A desktop made before the screen tools existed has no helper; Tuttofare does not
+        // upgrade a box in place.
+        if output.exit_code == Some(127) {
+            return Err(failed(
+                "This computer was made before the screen tools existed and lacks them. Ask a \
+                 person to delete the computer and make a new one."
+                    .into(),
+            ));
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            tracing::debug!(%error, "the screen helper's answer was not JSON");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            failed(format!(
+                "The screen helper failed{}: {}",
+                output
+                    .exit_code
+                    .map_or_else(String::new, |code| format!(" (exit code {code})")),
+                stderr.trim()
+            ))
+        })
     }
 
     /// Runs a shell command in the box (bash when it has it), waking it first.

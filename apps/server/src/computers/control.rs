@@ -162,6 +162,26 @@ impl Controls {
             .map(|held| held.control.clone())
     }
 
+    /// Waits until nobody has control of the computer `owner` owns, for at most `limit`. True when
+    /// nobody has it (at once, when nobody had).
+    pub async fn wait_free(&self, owner: &str, limit: Duration) -> bool {
+        let mut changes = self.subscribe();
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            // Subscribed before looking, so a handback in between is not missed.
+            if self.holder(owner).is_none() {
+                return true;
+            }
+            match tokio::time::timeout_at(deadline, changes.recv()).await {
+                Err(_) => return false,
+                Ok(Err(broadcast::error::RecvError::Closed)) => {
+                    return self.holder(owner).is_none();
+                }
+                Ok(Ok(_) | Err(broadcast::error::RecvError::Lagged(_))) => {}
+            }
+        }
+    }
+
     /// Gives `user` control, or renews theirs. `active` says the person used the screen since the
     /// last renewal.
     ///
@@ -662,6 +682,24 @@ mod tests {
         controls.cancel_agent("child");
         assert_eq!(mine.try_recv().unwrap(), TakeoverOutcome::Cancelled);
         assert!(theirs.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_free_screen() {
+        let controls = Controls::default();
+        assert!(
+            controls.wait_free("agent", Duration::ZERO).await,
+            "free at once"
+        );
+        controls.take("agent", &person("ann"), true).unwrap();
+        assert!(!controls.wait_free("agent", Duration::from_millis(20)).await);
+        let waiting = {
+            let controls = controls.clone();
+            tokio::spawn(async move { controls.wait_free("agent", Duration::from_secs(10)).await })
+        };
+        tokio::task::yield_now().await;
+        assert!(controls.release("agent", "ann", None));
+        assert!(waiting.await.unwrap());
     }
 
     #[test]

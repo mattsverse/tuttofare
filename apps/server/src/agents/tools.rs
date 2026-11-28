@@ -134,6 +134,12 @@ enum Call {
     RequestTakeover {
         reason: String,
     },
+    /// A browser or desktop action on the computer's screen (`screen.ts`), with its arguments.
+    Screen {
+        action: String,
+        #[serde(default)]
+        args: serde_json::Map<String, Value>,
+    },
     ListAgents {},
     SendMessage {
         to: String,
@@ -174,6 +180,7 @@ impl Call {
             | Self::ComputerReadFile { .. }
             | Self::ComputerWriteFile { .. }
             | Self::ComputerSleep {}
+            | Self::Screen { .. }
             | Self::RequestSkillUse { .. } => Audience::Everyone,
             Self::SpawnSubagent(_)
             | Self::ListSubagents {}
@@ -184,6 +191,39 @@ impl Call {
         }
     }
 }
+
+/// The screen actions `tuttofare-drive` runs.
+const SCREEN_ACTIONS: [&str; 17] = [
+    "browser_navigate",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_press",
+    "browser_select",
+    "browser_scroll",
+    "browser_tabs",
+    "browser_wait",
+    "browser_dialog",
+    "browser_screenshot",
+    "desktop_screenshot",
+    "desktop_click",
+    "desktop_type",
+    "desktop_key",
+    "desktop_scroll",
+    "desktop_drag",
+];
+/// The screen actions only models that see images get: those that work from screenshots.
+const IMAGE_ACTIONS: [&str; 7] = [
+    "browser_screenshot",
+    "desktop_screenshot",
+    "desktop_click",
+    "desktop_type",
+    "desktop_key",
+    "desktop_scroll",
+    "desktop_drag",
+];
+/// How long a screen action waits while a person has control.
+const SCREEN_WAIT: Duration = Duration::from_mins(15);
 
 /// How long `request_takeover` waits for a person.
 const TAKEOVER_WAIT: Duration = Duration::from_hours(1);
@@ -429,6 +469,9 @@ async fn dispatch(
         | Call::ComputerReadFile { .. }
         | Call::ComputerWriteFile { .. }
         | Call::ComputerSleep {}) => dispatch_computer(computers, computer_id, call).await,
+        Call::Screen { action, args } => {
+            screen(agents, &agent, computer_id, run, &action, args).await
+        }
         Call::RequestTakeover { reason } => {
             request_takeover(agents, agent_id, computer_id, (request_id, run), &reason).await
         }
@@ -667,6 +710,92 @@ async fn dispatch_connector(
         Call::UseConnector { id } => crate::connectors::use_connector(agents, agent, &id).await,
         Call::AddConnector(params) => crate::connectors::add_connector(agents, agent, params).await,
         _ => Err(ApiError::internal("not a connector tool")),
+    }
+}
+
+/// Runs a screen action on the computer `computer_id` owns, once nobody has control of it, as part
+/// of the agent's run `run`. The answer is `{"text": …, "image"?: {…}}`.
+///
+/// Actions on one computer take turns, the waiting included, so each is checked against control
+/// and its run right before it runs. Only an action already running when a person takes control
+/// finishes under them.
+async fn screen(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    computer_id: &str,
+    run: u64,
+    action: &str,
+    params: serde_json::Map<String, Value>,
+) -> ApiResult<Value> {
+    let refuse = |code: &'static str, detail: String| ApiError::BadRequest(code, detail);
+    if !SCREEN_ACTIONS.contains(&action) {
+        return Err(refuse(
+            "invalid_action",
+            format!("There is no screen action `{action}`."),
+        ));
+    }
+    let computers = agents.computers();
+    if !computers.has_screen_tools(computer_id).await? {
+        return Err(refuse(
+            "no_screen",
+            "Your computer has no screen tools. Only computers on the desktop image have them."
+                .into(),
+        ));
+    }
+    if IMAGE_ACTIONS.contains(&action) && !agents.sees_images(&agent.model).await {
+        return Err(refuse(
+            "no_images",
+            "Your model cannot see images, so you have no screenshot tools. Use the browser tools."
+                .into(),
+        ));
+    }
+    let _turn = computers.screen_turn(computer_id).await?;
+    // Waking can take minutes the first time; the checks below come after it.
+    computers.wake(computer_id).await?;
+    if !computers
+        .controls()
+        .wait_free(computer_id, SCREEN_WAIT)
+        .await
+    {
+        let holder = computers
+            .controls()
+            .holder(computer_id)
+            .map_or_else(|| "A person".to_owned(), |control| control.user_name);
+        return Err(refuse(
+            "screen_in_use",
+            format!(
+                "{holder} still has control of your computer's screen. Do other work, or try again \
+                 later."
+            ),
+        ));
+    }
+    // The run may have been stopped while this waited: then nobody wants the action any more.
+    if agents.run_over(&agent.id, run) {
+        return Err(refuse(
+            "stopped",
+            "Stopped before the screen was free.".into(),
+        ));
+    }
+    if computers.controls().holder(computer_id).is_some() {
+        return Err(refuse(
+            "screen_in_use",
+            "A person took control of your computer's screen just now. Try again later.".into(),
+        ));
+    }
+    let answer = computers
+        .drive(computer_id, &json!({"action": action, "params": params}))
+        .await?;
+    let field = |name: &str| answer.get(name).cloned().unwrap_or(Value::Null);
+    if field("ok") == Value::Bool(true) {
+        Ok(json!({"text": field("text"), "image": field("image")}))
+    } else {
+        Err(refuse(
+            "screen_action_failed",
+            field("error")
+                .as_str()
+                .unwrap_or("The screen action failed.")
+                .to_owned(),
+        ))
     }
 }
 
@@ -966,6 +1095,24 @@ mod tests {
         );
         let question = json!({"type": "extension_ui_request", "id": "ui-8", "method": "editor", "title": "Edit the plan"});
         assert_eq!(ToolCall::from_pi(&question), None);
+    }
+
+    #[test]
+    fn screen_calls_keep_their_arguments_apart() {
+        let call: Call = serde_json::from_value(json!({
+            "tool": "screen",
+            "params": {"action": "browser_tabs", "args": {"action": "switch", "index": 1}},
+        }))
+        .unwrap();
+        let Call::Screen { action, args } = call else {
+            panic!("wrong call")
+        };
+        assert_eq!(action, "browser_tabs");
+        assert_eq!(args["action"], "switch");
+        assert!(
+            crate::computers::SCREEN_EXTENSION.contains("{ action: spec.name, args: params }"),
+            "screen.ts sends the same shape"
+        );
     }
 
     #[test]

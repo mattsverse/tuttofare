@@ -12,12 +12,20 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xvfb x11vnc socat x11-xserver-utils xdotool dbus-x11 \
         xfce4 xfce4-terminal adwaita-icon-theme fonts-dejavu-core \
-        firefox-esr \
+        firefox-esr chromium ffmpeg nodejs npm \
         bash ca-certificates curl git less nano procps python3 sudo unzip wget \
     && rm -rf /var/lib/apt/lists/*
 
+# The agent's hands (`tuttofare-drive`): Playwright drives the visible Chromium, pinned here so a
+# build always gets the version the helper was written for.
+RUN mkdir -p /usr/local/lib/tuttofare-drive && cd /usr/local/lib/tuttofare-drive \
+    && npm init -y >/dev/null \
+    && npm install --omit=dev --no-fund --no-audit playwright-core@1.65.1 \
+    && printf '#!/bin/sh\nexec node /usr/local/lib/tuttofare-drive/drive.mjs "$@"\n' > /usr/local/bin/tuttofare-drive
+
+COPY drive.mjs /usr/local/lib/tuttofare-drive/drive.mjs
 COPY tuttofare-desktop tuttofare-screen /usr/local/bin/
-RUN chmod 755 /usr/local/bin/tuttofare-desktop /usr/local/bin/tuttofare-screen
+RUN chmod 755 /usr/local/bin/tuttofare-desktop /usr/local/bin/tuttofare-screen /usr/local/bin/tuttofare-drive
 
 WORKDIR /root
 CMD ["tuttofare-desktop"]

@@ -390,7 +390,12 @@ async fn shows_the_desktop_screen() {
     let context = std::fs::read_to_string(app.docker_state.join("images").join(&tag)).unwrap();
     assert_eq!(
         context.lines().collect::<Vec<_>>(),
-        ["Dockerfile", "tuttofare-desktop", "tuttofare-screen"]
+        [
+            "Dockerfile",
+            "drive.mjs",
+            "tuttofare-desktop",
+            "tuttofare-screen"
+        ]
     );
 
     let error = open_screen(&app, address, &agent, "https://evil.example")
@@ -623,6 +628,15 @@ async fn agents_use_a_boat_computer() {
     let computer = give_computer(&app, &agent, json!({"provider": "boat"})).await;
     assert_eq!(computer["image"], "ubuntu");
     assert_eq!(computer["screen"], "embed");
+    // People can take over its screen, but its screen tools come later: the box has no helper.
+    let screen = tool(
+        &app,
+        &agent,
+        "screen",
+        json!({"action": "browser_snapshot"}),
+    )
+    .await;
+    assert_eq!(screen["ok"], false, "{screen}");
     assert!(
         app.boat.log().is_empty(),
         "nothing is made before first use"

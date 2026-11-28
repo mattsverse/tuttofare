@@ -29,15 +29,22 @@ export default function tuttofareTakeover(pi: ExtensionAPI) {
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       // The dialog cannot be cancelled, so stop waiting for it on an abort. Tuttofare withdraws
       // the request when the run settles.
+      let stop = () => {}
       const aborted = new Promise<never>((_resolve, reject) => {
-        const stop = () => reject(new Error('Stopped before anyone took over.'))
+        stop = () => reject(new Error('Stopped before anyone took over.'))
         if (signal?.aborted) stop()
         else signal?.addEventListener('abort', stop, { once: true })
       })
-      const reply = await Promise.race([
-        ctx.ui.editor(CALL_TITLE, JSON.stringify({ tool: 'request_takeover', params })),
-        aborted,
-      ])
+      let reply: string | undefined
+      try {
+        reply = await Promise.race([
+          ctx.ui.editor(CALL_TITLE, JSON.stringify({ tool: 'request_takeover', params })),
+          aborted,
+        ])
+      } finally {
+        // The signal outlives this call (one per run): leave no listener behind on it.
+        signal?.removeEventListener('abort', stop)
+      }
       if (!reply) throw new Error('Tuttofare did not answer. Try again later.')
       const answer = JSON.parse(reply) as
         | { ok: true; result: { outcome: string; message: string } }

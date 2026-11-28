@@ -674,15 +674,29 @@ impl Supervisor {
         run: u64,
         register: impl FnOnce() -> T,
     ) -> Option<T> {
-        let handle = self.handle(id);
+        // An agent deleted meanwhile has no handle, and nothing to register for.
+        let handle = lock(&self.inner.handles).get(id).cloned()?;
         let _gate = lock(&handle.run_gate);
         (handle.ended_runs.load(Ordering::SeqCst) == run).then(register)
+    }
+
+    /// Whether `model` (`provider/model`) takes images; see [`sees_images`].
+    pub(crate) async fn sees_images(&self, model: &str) -> bool {
+        sees_images(&self.inner.runtime, model).await
     }
 
     /// How many of the agent's runs have ended; see [`Handle::ended_runs`].
     #[must_use]
     pub fn ended_runs(&self, id: &str) -> u64 {
         self.handle(id).ended_runs.load(Ordering::SeqCst)
+    }
+
+    /// Whether the agent's run `run` (its count of ended runs) is over. An agent deleted meanwhile
+    /// has no handle any more, and all its runs are over.
+    pub(crate) fn run_over(&self, id: &str, run: u64) -> bool {
+        lock(&self.inner.handles)
+            .get(id)
+            .is_none_or(|handle| handle.ended_runs.load(Ordering::SeqCst) != run)
     }
 
     /// The request `request_id` waits no more.
@@ -1265,6 +1279,31 @@ async fn watch(
     }
 }
 
+/// The thinking levels pi takes after a model, as in `anthropic/claude-sonnet-5-5:high`.
+const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Whether `model` (`provider/model`) takes images, as pi's catalog says. Models pi does not list,
+/// such as those of OpenAI-compatible endpoints, count as text only.
+async fn sees_images(runtime: &Runtime, model: &str) -> bool {
+    let Some((provider, id)) = model.split_once('/') else {
+        return false;
+    };
+    // A thinking level (`:high`) is not part of the id. Other colons are (`llama3:8b`).
+    let id = id
+        .rsplit_once(':')
+        .filter(|(_, level)| THINKING_LEVELS.contains(level))
+        .map_or(id, |(id, _)| id);
+    match runtime.catalog().await {
+        Ok(catalog) => catalog
+            .iter()
+            .any(|entry| entry.provider == provider && entry.id == id && entry.images),
+        Err(error) => {
+            tracing::debug!(%error, "could not read pi's model catalog");
+            false
+        }
+    }
+}
+
 /// A run of the agent ended: count it first, then withdraw its takeover requests. A request
 /// registered after the withdrawal sees the new count and withdraws itself.
 fn end_run(inner: &Inner, handle: &Handle) {
@@ -1315,6 +1354,12 @@ impl Inner {
         env.push((
             crate::connectors::TOKEN_ENV_VAR.to_owned(),
             self.connectors.issue_agent_token(id),
+        ));
+        // The screen tools leave out those that need images for models that cannot see them.
+        let images = sees_images(&self.runtime, &agent.model).await;
+        env.push((
+            "TUTTOFARE_SCREEN_IMAGES".to_owned(),
+            if images { "1" } else { "0" }.to_owned(),
         ));
         let place = subagents::place(&self.db, &agent)
             .await
@@ -1401,6 +1446,12 @@ impl Inner {
                 .has_screen(&place.root_id)
                 .await
                 .map_err(|e| e.to_string())?;
+        let has_screen_tools = has_computer
+            && self
+                .computers
+                .has_screen_tools(&place.root_id)
+                .await
+                .map_err(|e| e.to_string())?;
         let owned = [
             ("tuttofare-ask-user.ts", ASK_USER_EXTENSION, top_level),
             ("tuttofare-tools.ts", tools::EXTENSION, top_level),
@@ -1416,6 +1467,11 @@ impl Inner {
             ),
             ("tuttofare-computer.ts", computers::EXTENSION, has_computer),
             ("tuttofare-skills.ts", skills::EXTENSION, true),
+            (
+                "tuttofare-screen.ts",
+                computers::SCREEN_EXTENSION,
+                has_screen_tools,
+            ),
             (
                 "tuttofare-takeover.ts",
                 computers::TAKEOVER_EXTENSION,

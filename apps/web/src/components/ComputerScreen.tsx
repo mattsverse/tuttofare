@@ -203,7 +203,7 @@ function ControlActions({
 }
 
 function controlStatus(control: ReturnType<typeof useScreenControl>) {
-  if (control.mine) return 'You have control: your keyboard and mouse go to the computer.'
+  if (control.mine) return 'You have control: your keyboard and mouse go to the computer, and the agent waits.'
   if (control.other) return `${control.other.user_name} has control. You are watching.`
   return 'Watching. Take control to use the keyboard and mouse.'
 }

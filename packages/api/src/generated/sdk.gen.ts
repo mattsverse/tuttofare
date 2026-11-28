@@ -85,8 +85,8 @@ export const createComputer = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Takes control of the computer's screen for the signed-in person, or keeps it. Control ends
  * unless renewed with this call at least every minute, after 10 minutes without input, or when
- * handed back. While a person has control, over VNC only their keyboard and mouse reach the
- * computer. A sub-agent's computer is its top agent's.
+ * handed back. While a person has control the agent's screen tools wait, and over VNC only their
+ * keyboard and mouse reach the computer. A sub-agent's computer is its top agent's.
  */
 export const takeComputerControl = <ThrowOnError extends boolean = false>(options: Options<TakeComputerControlData, ThrowOnError>): RequestResult<TakeComputerControlResponses, TakeComputerControlErrors, ThrowOnError> => (options.client ?? client).post<TakeComputerControlResponses, TakeComputerControlErrors, ThrowOnError>({
     url: '/api/v1/agents/{id}/computer/control',

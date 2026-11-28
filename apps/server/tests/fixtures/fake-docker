@@ -4,7 +4,9 @@
 # runs its program on the host. Every lifecycle command is logged to $FAKE_DOCKER_STATE/log.
 # Create $FAKE_DOCKER_STATE/down to make the engine unreachable. Images are files under images/;
 # `build` makes one. In containers of a tuttofare-desktop image, `tuttofare-screen` echoes its
-# input back, standing in for the VNC server.
+# input back, standing in for the VNC server, and `tuttofare-drive` logs each action to
+# $FAKE_DOCKER_STATE/drive and answers it: screenshots with a tiny image, actions on the ref "gone"
+# with a failure, anything else with "Done.".
 
 state=${FAKE_DOCKER_STATE:?}
 containers="$state/containers"
@@ -98,6 +100,19 @@ case "$command" in
       esac
       [ "$2" = --check ] && exit 0
       exec cat
+    fi
+    if [ "$1" = tuttofare-drive ]; then
+      case "$(cat "$containers/$name/image")" in
+        tuttofare-desktop:*) ;;
+        *) echo "exec: tuttofare-drive: not found" >&2; exit 127 ;;
+      esac
+      printf '%s\n' "$2" >> "$state/drive"
+      case "$2" in
+        *screenshot*) printf '{"ok":true,"text":"A screenshot.","image":{"data":"aGk=","mime":"image/jpeg","width":1280,"height":800}}' ;;
+        *'"gone"'*) printf '{"ok":false,"error":"No element has the ref gone now."}' ;;
+        *) printf '{"ok":true,"text":"Done."}' ;;
+      esac
+      exit 0
     fi
     exec "$@"
     ;;

@@ -25,6 +25,8 @@ Adding or removing a computer restarts a running agent, so its tools change.
 | `computer_run` | Runs a command as root in `/root`, with bash when the image has it. Default timeout 120 s, up to 30 min; each output keeps its last 64 KiB. |
 | `computer_read_file`, `computer_write_file` | Reads and writes files on the box. |
 | `computer_sleep` | Puts the box to sleep when the agent is done. |
+| `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_tabs`, `browser_wait`, `browser_dialog`, `browser_screenshot` | Drive the Chromium on the computer's screen from the page's accessibility snapshot, where elements carry refs like `e12`. You can watch it, and take over the same window. Sign-ins are kept. Docker's `tuttofare-desktop` computers only, for now. |
+| `desktop_screenshot`, `desktop_click`, `desktop_type`, `desktop_key`, `desktop_scroll`, `desktop_drag` | Use the whole screen by screenshots (at most 1280 pixels wide) and coordinates, for other programs, dialogs and file pickers. Only for models that can see images. |
 | `request_takeover` | Asks a person to take over the screen for what only they can do, such as a sign-in, a captcha or a one-time code. Waits up to an hour. Only for agents you made whose computer has a screen. |
 
 ## Screen
@@ -33,7 +35,7 @@ Open the computer from the agent's panel to see its desktop. It opens **view-onl
 starts with `computer_run` appear there.
 
 **Take control** gives you the keyboard and mouse. One person has control at a time, and everyone watching
-sees who. **Hand back** returns the computer to the agent, with an optional note for it. Control also ends
+sees who. Meanwhile the agent's screen tools wait, for up to 15 minutes. **Hand back** returns the computer to the agent, with an optional note for it. Control also ends
 when you close the screen, or after 10 minutes without input. On boat.dev, where the page cannot see what
 you type in boat's viewer, moving the pointer into the screen or clicking into it counts as input.
 
@@ -50,7 +52,8 @@ get around it.
 Each computer is a container `tuttofare-computer-<id>` with `/root` on its own volume. Sleep stops the
 container; wake starts it.
 
-- The default image, `tuttofare-desktop`, has an Xfce desktop (1280×800) with Firefox ESR. Tuttofare builds
+- The default image, `tuttofare-desktop`, has an Xfce desktop (1280×800) with Chromium (the agent's browser)
+  and Firefox ESR. Tuttofare builds
   it the first time a computer needs it; the first build downloads about 1.3 GB.
 - Any other image, such as `ubuntu:24.04`, works too, without a screen.
 - The screen is VNC over a WebSocket bridged through the provider's exec, so no port is published and

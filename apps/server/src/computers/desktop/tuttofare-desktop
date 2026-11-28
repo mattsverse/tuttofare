@@ -6,6 +6,8 @@ export DISPLAY=:0
 
 # A stopped box keeps /tmp, so a lock from before sleep would stop the display from starting.
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+# Nor may the screen helper's daemon from before sleep be taken for a live one.
+rm -f /tmp/tuttofare-drive.pid /tmp/tuttofare-drive.sock
 
 forever() {
   while :; do

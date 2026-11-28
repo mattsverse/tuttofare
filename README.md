@@ -227,9 +227,24 @@ agent's panel or `POST /api/v1/agents/{id}/computer`.
   with bash when the image has it, under coreutils `timeout` (default 120 s, at most 30 min); each output
   stream keeps its last 64 KiB. pi's built-in tools still work in the agent's `work` directory on the server.
   Adding or deleting a computer restarts a running agent so its tools change.
+- **Screen tools:** agents whose computer is on Docker's `tuttofare-desktop` image (the only one that ships
+  their helper so far; boat.dev computers have none yet) also get browser and desktop tools
+  (`computers/screen.ts`, written as `tuttofare-screen.ts`): `browser_navigate`, `browser_snapshot`,
+  `browser_click`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_tabs`,
+  `browser_wait`, `browser_dialog` (JavaScript alerts, confirms and prompts stay open for it) and
+  `browser_screenshot`, and `desktop_screenshot`, `desktop_click`, `desktop_type`,
+  `desktop_key`, `desktop_scroll` and `desktop_drag`. Each is one `screen` call that waits while a person has
+  control (up to 15 minutes; a run stopped meanwhile drops it), then runs `tuttofare-drive` in the box
+  through the provider's exec. That helper (`computers/desktop/drive.mjs`) drives a visible Chromium with
+  Playwright (pinned in the Dockerfile) from a daemon it starts on first use, so element refs from the
+  page's accessibility snapshot (`[ref=e12]`) last between calls; the profile in
+  `/root/.config/tuttofare-browser` keeps sign-ins. Desktop actions use `xdotool`, screenshots `ffmpeg`, at
+  most 1280 pixels wide, with coordinates in screenshot pixels. Models that cannot see images (per pi's
+  catalog; models of OpenAI-compatible endpoints count as text only) get no screenshot or desktop tools:
+  `TUTTOFARE_SCREEN_IMAGES` tells the extension, and the server refuses them too.
 - **Screen:** each computer's `screen` says how it is shown: `vnc` (Docker) or `embed` (boat.dev).
   Docker computers on the `tuttofare-desktop` image have a desktop (Xfce on Xvfb, 1280×800, with
-  Firefox ESR) that people can watch and take over from the agent's panel. `GET
+  Chromium for the agent and Firefox ESR) that people can watch and take over from the agent's panel. `GET
   /api/v1/agents/{id}/computer/screen` is a WebSocket carrying VNC, which the web app shows with
   [noVNC](https://github.com/novnc/noVNC). Inside the box x11vnc listens on localhost only, and each viewer is
   bridged to it with `tuttofare-screen` (socat) over the provider's exec, so no port is published and
