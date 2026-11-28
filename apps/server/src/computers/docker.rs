@@ -21,8 +21,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use super::provider::{
-    Attached, BoxSpec, BoxState, ComputerProviderInfo, ComputerProviderKind, ExecOutput,
-    ExecRequest, KeyState, ProviderError, ScreenKind,
+    Attached, BoxSpec, BoxState, ComputerProviderInfo, ComputerProviderKind, Connection,
+    ExecOutput, ExecRequest, ProviderError, ScreenKind,
 };
 
 /// The image name that means "Tuttofare's own desktop image", built from [`DESKTOP_FILES`].
@@ -161,7 +161,8 @@ impl Docker {
                  ubuntu:24.04, have only a terminal."
             ),
             screen: ScreenKind::Vnc,
-            key: KeyState::NotNeeded,
+            connection: Connection::NotNeeded,
+            sign_in: false,
             default: false,
             available,
             detail,

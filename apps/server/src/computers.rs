@@ -25,8 +25,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub use boat::API_KEY_SECRET as BOAT_API_KEY_SECRET;
+pub use boat::oauth::{
+    CALLBACK_PATH as BOAT_CALLBACK_PATH, Callback as BoatCallback, Client as BoatClient,
+    TOKENS_SECRET as BOAT_TOKENS_SECRET,
+};
 pub use provider::{
-    Attached, ComputerProviderInfo, ComputerProviderKind, Credentials, KeyState, Providers,
+    Attached, ComputerProviderInfo, ComputerProviderKind, Connection, Credentials, Providers,
     ScreenKind,
 };
 pub use routes::router;
@@ -35,7 +39,8 @@ use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{self, Cipher};
 use crate::time::now_millis;
-use provider::{BoxSpec, BoxState, ExecOutput, ExecRequest, Provider, ProviderError};
+use boat::oauth::OAuth;
+use provider::{BoatAccount, BoxSpec, BoxState, ExecOutput, ExecRequest, Provider, ProviderError};
 
 /// The pi extension with the agent's computer tools. Written to the extensions of agents that
 /// have a computer.
@@ -252,6 +257,7 @@ struct Inner {
     db: Db,
     cipher: Cipher,
     providers: Providers,
+    boat_oauth: OAuth,
     /// By computer id.
     slots: Mutex<HashMap<String, Arc<Slot>>>,
 }
@@ -268,11 +274,13 @@ pub struct NewComputer {
 impl Computers {
     #[must_use]
     pub fn new(db: Db, cipher: Cipher, providers: Providers) -> Self {
+        let boat_oauth = OAuth::new(db.clone(), cipher.clone(), providers.boat_client().cloned());
         Self {
             inner: Arc::new(Inner {
                 db,
                 cipher,
                 providers,
+                boat_oauth,
                 slots: Mutex::default(),
             }),
         }
@@ -334,7 +342,8 @@ impl Computers {
         self.providers(space_id).await
     }
 
-    /// Checks `key` with the provider, then keeps it as `space_id`'s key for that provider.
+    /// Checks `key` with the provider, then keeps it as `space_id`'s key for that provider, in
+    /// place of any sign-in.
     ///
     /// # Errors
     ///
@@ -345,7 +354,7 @@ impl Computers {
         kind: ComputerProviderKind,
         key: &str,
     ) -> ApiResult<Vec<ComputerProviderInfo>> {
-        let secret = key_secret(kind)?;
+        key_secret(kind)?;
         let key = key.trim();
         if key.is_empty() || key.len() > 4096 {
             return Err(ApiError::BadRequest(
@@ -354,7 +363,7 @@ impl Computers {
             ));
         }
         let credentials = Credentials {
-            boat_api_key: Some(key.to_owned()),
+            boat: Some(BoatAccount::ApiKey(key.to_owned())),
         };
         let info = self.inner.providers.get(kind, &credentials).info().await;
         if !info.available {
@@ -367,22 +376,70 @@ impl Computers {
                 ),
             ));
         }
-        secrets::put(&self.inner.db, &self.inner.cipher, space_id, secret, key).await?;
+        // boat.dev is the only provider with a key; it replaces any sign-in in the same step.
+        self.inner
+            .boat_oauth
+            .replace_with_key(space_id, key)
+            .await?;
         self.providers(space_id).await
     }
 
-    /// Forgets `space_id`'s key for the provider. Its computers on it stop working until they
-    /// connect again.
+    /// Begins signing `space_id` in to the provider; returns the URL to send the browser to. It
+    /// comes back to `redirect_uri` ([`BOAT_CALLBACK_PATH`]).
     ///
     /// # Errors
     ///
-    /// 400 when the provider takes no key.
+    /// 400 when the provider or this server does not offer a sign-in, or it cannot start.
+    pub async fn start_sign_in(
+        &self,
+        user_id: &str,
+        space_id: &str,
+        kind: ComputerProviderKind,
+        redirect_uri: String,
+    ) -> ApiResult<String> {
+        if kind != ComputerProviderKind::Boat || !self.inner.boat_oauth.available() {
+            return Err(ApiError::BadRequest(
+                "no_sign_in",
+                format!(
+                    "{} cannot be connected by signing in on this server.",
+                    kind.as_str()
+                ),
+            ));
+        }
+        self.inner
+            .boat_oauth
+            .start(user_id, space_id, redirect_uri)
+            .await
+            .map_err(|message| ApiError::BadRequest("sign_in_failed", message))
+    }
+
+    /// Completes a sign-in when the browser comes back; returns the space it was for.
+    ///
+    /// # Errors
+    ///
+    /// The space (when known) and a message for the person.
+    pub async fn finish_sign_in(
+        &self,
+        user_id: &str,
+        callback: BoatCallback,
+    ) -> Result<String, (Option<String>, String)> {
+        self.inner.boat_oauth.finish(user_id, callback).await
+    }
+
+    /// Forgets how `space_id` connected the provider (key or sign-in). Its computers on it stop
+    /// working until it connects again.
+    ///
+    /// # Errors
+    ///
+    /// 400 when the provider needs no account.
     pub async fn disconnect(
         &self,
         space_id: &str,
         kind: ComputerProviderKind,
     ) -> ApiResult<Vec<ComputerProviderInfo>> {
-        secrets::delete(&self.inner.db, space_id, key_secret(kind)?).await?;
+        // boat.dev is the only provider with an account; key and sign-in go in one step.
+        key_secret(kind)?;
+        self.inner.boat_oauth.disconnect(space_id).await?;
         self.providers(space_id).await
     }
 
@@ -421,15 +478,24 @@ impl Computers {
 
     /// What `space_id` brings to providers that act on its own account.
     async fn credentials(&self, space_id: &str) -> ApiResult<Credentials> {
-        Ok(Credentials {
-            boat_api_key: secrets::value(
-                &self.inner.db,
-                &self.inner.cipher,
-                space_id,
-                boat::API_KEY_SECRET,
-            )
-            .await?,
-        })
+        let key = secrets::value(
+            &self.inner.db,
+            &self.inner.cipher,
+            space_id,
+            boat::API_KEY_SECRET,
+        )
+        .await?;
+        let boat = match key {
+            Some(key) => Some(BoatAccount::ApiKey(key)),
+            None if self.inner.boat_oauth.signed_in(space_id).await? => {
+                Some(BoatAccount::SignedIn {
+                    oauth: self.inner.boat_oauth.clone(),
+                    space_id: space_id.to_owned(),
+                })
+            }
+            None => None,
+        };
+        Ok(Credentials { boat })
     }
 
     /// The credentials a computer's provider needs: its agent's space's, for providers that use them.
@@ -1098,6 +1164,9 @@ mod tests {
             docker_bin: "docker".into(),
             docker_image: "ubuntu:24.04".into(),
             boat_api_url: "http://127.0.0.1:9".into(),
+            boat_client_id: None,
+            boat_client_secret: None,
+            boat_oauth_issuer: "http://127.0.0.1:9".into(),
         });
         let credentials = Credentials::default();
         let docker = providers.get(ComputerProviderKind::Docker, &credentials);

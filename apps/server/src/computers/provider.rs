@@ -4,8 +4,8 @@
 //! it. Everything else (when to wake, what an agent may run, auto-sleep) lives in
 //! [`super::Computers`], so a new provider only adds a variant here and a module beside `docker`.
 //!
-//! Some providers act for a person: boat.dev uses the API key of the computer's owner, so
-//! [`Providers::get`] takes the owner's [`Credentials`].
+//! Some providers act for a space: boat.dev uses the space's boat account, so [`Providers::get`]
+//! takes the space's [`Credentials`].
 
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use utoipa::ToSchema;
 
+use super::boat::oauth::OAuth;
 use super::boat::{Boat, Session};
 use super::docker::Docker;
 use crate::config::ComputerArgs;
@@ -71,22 +72,33 @@ pub enum ScreenKind {
     Embed,
 }
 
-/// Whether a provider needs the person's API key, and whether they connected one.
+/// Whether a provider runs on the space's own account, and how the space connected it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum KeyState {
-    /// The provider runs on the server and takes no key.
+pub enum Connection {
+    /// The provider runs on the server and needs no account.
     NotNeeded,
-    /// The provider runs on the person's own account and they have not connected it.
+    /// The provider runs on the space's own account and it is not connected.
     Missing,
-    Connected,
+    /// Connected with an API key.
+    ApiKey,
+    /// Connected by signing in to the provider (OAuth).
+    SignedIn,
 }
 
-/// What a person brings to providers that act on their own account.
+/// What a space brings to providers that act on its own account.
 #[derive(Debug, Clone, Default)]
 pub struct Credentials {
-    /// Their `BOAT_API_KEY` secret.
-    pub boat_api_key: Option<String>,
+    pub(crate) boat: Option<BoatAccount>,
+}
+
+/// How Tuttofare reaches a space's boat account.
+#[derive(Debug, Clone)]
+pub(crate) enum BoatAccount {
+    /// Its `BOAT_API_KEY` secret.
+    ApiKey(String),
+    /// Its boat sign-in, whose token is renewed as it is used.
+    SignedIn { oauth: OAuth, space_id: String },
 }
 
 /// What a provider reports about a box.
@@ -160,7 +172,10 @@ pub struct ComputerProviderInfo {
     /// What the image field means on this provider, for the person choosing one.
     pub image_hint: String,
     pub screen: ScreenKind,
-    pub key: KeyState,
+    pub connection: Connection,
+    /// Whether the space can connect its account by signing in to the provider, besides with an
+    /// API key.
+    pub sign_in: bool,
     /// True for the provider the person's new computers use.
     pub default: bool,
     pub available: bool,
@@ -173,18 +188,26 @@ pub struct ComputerProviderInfo {
 pub struct Providers {
     docker: Docker,
     boat: Boat,
+    boat_client: Option<super::boat::oauth::Client>,
 }
 
 impl Providers {
     #[must_use]
     pub fn new(args: &ComputerArgs) -> Self {
+        let boat_client = args.boat_client();
         Self {
             docker: Docker::new(args.docker_bin.clone(), args.docker_image.clone()),
-            boat: Boat::new(&args.boat_api_url),
+            boat: Boat::new(&args.boat_api_url, boat_client.is_some()),
+            boat_client,
         }
     }
 
-    pub(crate) fn get<'a>(
+    /// The boat OAuth app sign-ins use, when the server has one.
+    pub(crate) const fn boat_client(&self) -> Option<&super::boat::oauth::Client> {
+        self.boat_client.as_ref()
+    }
+
+    pub(crate) const fn get<'a>(
         &'a self,
         kind: ComputerProviderKind,
         credentials: &'a Credentials,
@@ -192,7 +215,7 @@ impl Providers {
         match kind {
             ComputerProviderKind::Docker => Provider::Docker(&self.docker),
             ComputerProviderKind::Boat => {
-                Provider::Boat(self.boat.session(credentials.boat_api_key.as_deref()))
+                Provider::Boat(self.boat.session(credentials.boat.as_ref()))
             }
         }
     }

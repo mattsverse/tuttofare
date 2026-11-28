@@ -232,6 +232,7 @@ export type ComputerDesktop = {
  */
 export type ComputerProviderInfo = {
     available: boolean;
+    connection: Connection;
     /**
      * True for the provider the person's new computers use.
      */
@@ -248,10 +249,14 @@ export type ComputerProviderInfo = {
      * What the image field means on this provider, for the person choosing one.
      */
     image_hint: string;
-    key: KeyState;
     kind: ComputerProviderKind;
     name: string;
     screen: ScreenKind;
+    /**
+     * Whether the space can connect its account by signing in to the provider, besides with an
+     * API key.
+     */
+    sign_in: boolean;
 };
 
 /**
@@ -274,6 +279,11 @@ export type ConnectComputerProviderRequest = {
      */
     key: string;
 };
+
+/**
+ * Whether a provider runs on the space's own account, and how the space connected it.
+ */
+export type Connection = 'not_needed' | 'missing' | 'api_key' | 'signed_in';
 
 /**
  * An MCP server. Header values, client secrets and tokens are never returned.
@@ -538,11 +548,6 @@ export type InvitePreview = {
     space_name: string;
 };
 
-/**
- * Whether a provider needs the person's API key, and whether they connected one.
- */
-export type KeyState = 'not_needed' | 'missing' | 'connected';
-
 export type LoginRequest = {
     delivery?: TokenDelivery;
     email: string;
@@ -786,6 +791,13 @@ export type SpaceRequest = {
  * What someone may do in a space.
  */
 export type SpaceRole = 'owner' | 'member';
+
+export type StartComputerProviderSignInResponse = {
+    /**
+     * Open this in the browser. The provider sends the person back to Tuttofare.
+     */
+    authorization_url: string;
+};
 
 export type StartSignInResponse = {
     /**
@@ -1812,6 +1824,31 @@ export type SignUpResponses = {
 
 export type SignUpResponse = SignUpResponses[keyof SignUpResponses];
 
+export type ComputerProviderOAuthCallbackData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * The state Tuttofare sent
+         */
+        state?: string;
+        /**
+         * The authorization code
+         */
+        code?: string;
+        /**
+         * The authorization server (RFC 9207)
+         */
+        iss?: string;
+        /**
+         * Why the sign-in failed
+         */
+        error?: string;
+        error_description?: string;
+    };
+    url: '/api/v1/computer-providers/oauth/callback';
+};
+
 export type ListConnectorCatalogData = {
     body?: never;
     path?: never;
@@ -2376,12 +2413,12 @@ export type DisconnectComputerProviderData = {
         kind: ComputerProviderKind;
     };
     query?: never;
-    url: '/api/v1/spaces/{space_id}/computer-providers/{kind}/key';
+    url: '/api/v1/spaces/{space_id}/computer-providers/{kind}/connection';
 };
 
 export type DisconnectComputerProviderErrors = {
     /**
-     * The provider takes no key
+     * The provider needs no account
      */
     400: Problem;
     403: Problem;
@@ -2425,6 +2462,36 @@ export type ConnectComputerProviderResponses = {
 };
 
 export type ConnectComputerProviderResponse = ConnectComputerProviderResponses[keyof ConnectComputerProviderResponses];
+
+export type StartComputerProviderSignInData = {
+    body?: never;
+    path: {
+        space_id: string;
+        /**
+         * The provider
+         */
+        kind: ComputerProviderKind;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/computer-providers/{kind}/sign-in';
+};
+
+export type StartComputerProviderSignInErrors = {
+    /**
+     * The provider or this server offers no sign-in, or it could not start
+     */
+    400: Problem;
+    403: Problem;
+    404: Problem;
+};
+
+export type StartComputerProviderSignInError = StartComputerProviderSignInErrors[keyof StartComputerProviderSignInErrors];
+
+export type StartComputerProviderSignInResponses = {
+    200: StartComputerProviderSignInResponse;
+};
+
+export type StartComputerProviderSignInResponse2 = StartComputerProviderSignInResponses[keyof StartComputerProviderSignInResponses];
 
 export type ListConnectorsData = {
     body?: never;

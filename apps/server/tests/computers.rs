@@ -483,7 +483,7 @@ async fn put_boat_key(app: &TestApp, key: &str) {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{providers}");
-    assert_eq!(boat_info(&providers)["key"], "connected");
+    assert_eq!(boat_info(&providers)["connection"], "api_key");
 }
 
 fn boat_info(providers: &Value) -> Value {
@@ -504,7 +504,7 @@ async fn boat_needs_the_persons_key() {
     assert_eq!(boat["available"], false);
     assert_eq!(boat["screen"], "embed");
     assert_eq!(boat["default_image"], "ubuntu");
-    assert_eq!(boat["key"], "missing");
+    assert_eq!(boat["connection"], "missing");
     assert_eq!(boat["default"], false);
     let agent = app.create_agent().await;
     let (status, problem) = app
@@ -532,7 +532,7 @@ async fn boat_needs_the_persons_key() {
         "{problem}"
     );
     let (_, providers) = app.call("GET", &app.s("/computer-providers"), None).await;
-    assert_eq!(boat_info(&providers)["key"], "missing");
+    assert_eq!(boat_info(&providers)["connection"], "missing");
 
     put_boat_key(&app, common::fake_boat::KEY).await;
     let (_, providers) = app.call("GET", &app.s("/computer-providers"), None).await;
@@ -551,11 +551,15 @@ async fn boat_needs_the_persons_key() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (status, providers) = app
-        .call("DELETE", &app.s("/computer-providers/boat/key"), None)
+        .call(
+            "DELETE",
+            &app.s("/computer-providers/boat/connection"),
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
     let boat = boat_info(&providers);
-    assert_eq!(boat["key"], "missing");
+    assert_eq!(boat["connection"], "missing");
     assert_eq!(boat["available"], false);
 }
 
@@ -623,7 +627,11 @@ async fn new_computers_use_the_chosen_provider() {
 
     // Without the key, new computers fall back to a provider that works.
     let (_, providers) = app
-        .call("DELETE", &app.s("/computer-providers/boat/key"), None)
+        .call(
+            "DELETE",
+            &app.s("/computer-providers/boat/connection"),
+            None,
+        )
         .await;
     assert_eq!(default_of(&providers), ["docker"]);
 }

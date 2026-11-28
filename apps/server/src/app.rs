@@ -80,9 +80,20 @@ async fn reject_cross_origin(
     let foreign = request
         .headers()
         .get(header::ORIGIN)
-        .is_some_and(|origin| origin.as_bytes() != state.config.origin.as_bytes());
-    if !safe && foreign {
-        return ApiError::Forbidden.into_response();
+        .filter(|origin| origin.as_bytes() != state.config.origin.as_bytes());
+    if !safe && let Some(origin) = foreign {
+        // Usually Tuttofare opened at another address than its configured origin, such as
+        // `127.0.0.1` for `localhost`: say so rather than a bare 403.
+        let origin = String::from_utf8_lossy(origin.as_bytes());
+        return ApiError::Refused(
+            "foreign_origin",
+            format!(
+                "This page is open at {origin}, but this server only accepts changes from {} \
+                 (TUTTOFARE_ORIGIN). Open Tuttofare there.",
+                state.config.origin
+            ),
+        )
+        .into_response();
     }
     next.run(request).await
 }

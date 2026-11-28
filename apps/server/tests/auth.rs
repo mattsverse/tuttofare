@@ -46,6 +46,9 @@ async fn test_app() -> TestApp {
             docker_bin: "docker".into(),
             docker_image: "ubuntu:24.04".into(),
             boat_api_url: "http://127.0.0.1:9/api/v1".into(),
+            boat_client_id: None,
+            boat_client_secret: None,
+            boat_oauth_issuer: "http://127.0.0.1:9".into(),
         }),
     );
     let connectors = Connectors::new(db.clone(), Cipher::random(), ORIGIN).unwrap();
@@ -240,6 +243,15 @@ async fn rejects_cross_origin_writes() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.body["code"], "foreign_origin");
+    assert!(
+        reply.body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("http://127.0.0.1:8888"),
+        "{}",
+        reply.body
+    );
     let same = send(
         &app,
         "POST",

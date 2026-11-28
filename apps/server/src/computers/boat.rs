@@ -1,8 +1,8 @@
 //! The boat.dev provider: each computer is a boat sandbox, a full Ubuntu virtual machine with a
 //! desktop. Sleep is a boat stop (the disk is kept as a snapshot), wake is a resume.
 //!
-//! Every call uses the API key of the computer's owner (kept as their `BOAT_API_KEY` secret), so each
-//! person's boxes bill their own boat account. Sandboxes are made with `noEnv`, so nothing else
+//! Every call uses the boat account of the computer's space: an API key (its `BOAT_API_KEY`
+//! secret) or a boat sign-in ([`oauth`]), so each space's boxes bill its own boat account. Sandboxes are made with `noEnv`, so nothing else
 //! from that account (environment secrets, logins) reaches the box the agent drives.
 //!
 //! boat runs commands as its own user from a shell string, without standard input. [`Boat::exec`]
@@ -12,6 +12,8 @@
 //!
 //! The screen is boat's own desktop stream: [`Boat::desktop_url`] asks for a fresh, short-lived
 //! URL each time someone opens it.
+
+pub(crate) mod oauth;
 
 use std::time::Duration;
 
@@ -23,8 +25,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::provider::{
-    BoxSpec, BoxState, ComputerProviderInfo, ComputerProviderKind, ExecOutput, ExecRequest,
-    KeyState, ProviderError, ScreenKind,
+    BoatAccount, BoxSpec, BoxState, ComputerProviderInfo, ComputerProviderKind, Connection,
+    ExecOutput, ExecRequest, ProviderError, ScreenKind,
 };
 
 pub(crate) const NAME: &str = "boat.dev";
@@ -55,26 +57,32 @@ const RETRIES: u32 = 5;
 pub(crate) struct Boat {
     base_url: String,
     http: reqwest::Client,
+    /// Whether this server can sign in to boat, besides taking API keys.
+    signs_in: bool,
 }
 
-/// One person's boat account.
+/// One space's boat account.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Session<'a> {
     boat: &'a Boat,
-    key: Option<&'a str>,
+    account: Option<&'a BoatAccount>,
 }
 
 impl Boat {
     #[must_use]
-    pub(crate) fn new(base_url: &str) -> Self {
+    pub(crate) fn new(base_url: &str, signs_in: bool) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
             http: crate::runtime::http_client(None).unwrap_or_default(),
+            signs_in,
         }
     }
 
-    pub(crate) const fn session<'a>(&'a self, key: Option<&'a str>) -> Session<'a> {
-        Session { boat: self, key }
+    pub(crate) const fn session<'a>(&'a self, account: Option<&'a BoatAccount>) -> Session<'a> {
+        Session {
+            boat: self,
+            account,
+        }
     }
 }
 
@@ -150,7 +158,11 @@ struct Refusal {
 impl Refusal {
     fn into_error(self) -> ProviderError {
         if self.status == StatusCode::UNAUTHORIZED {
-            return ProviderError::Unavailable(NAME, "boat refused your API key".to_owned());
+            return ProviderError::Unavailable(
+                NAME,
+                "boat refused the space's credentials. Connect boat.dev again in Settings, Computers."
+                    .to_owned(),
+            );
         }
         if self.status == StatusCode::PAYMENT_REQUIRED {
             return ProviderError::Unavailable(NAME, self.message);
@@ -165,13 +177,19 @@ enum Answer {
 }
 
 impl Session<'_> {
-    fn key(&self) -> Result<&str, ProviderError> {
-        self.key.ok_or_else(|| {
-            ProviderError::Unavailable(
+    /// The bearer token to send, renewed first when `refused` is the sign-in's token boat just
+    /// refused.
+    async fn token(&self, refused: Option<&str>) -> Result<String, ProviderError> {
+        match self.account {
+            None => Err(ProviderError::Unavailable(
                 NAME,
-                "connect your boat.dev API key in Settings, Computers".to_owned(),
-            )
-        })
+                "connect boat.dev in Settings, Computers".to_owned(),
+            )),
+            Some(BoatAccount::ApiKey(key)) => Ok(key.clone()),
+            Some(BoatAccount::SignedIn { oauth, space_id }) => {
+                oauth.access_token(space_id, refused).await
+            }
+        }
     }
 
     pub(crate) async fn info(&self) -> ComputerProviderInfo {
@@ -188,11 +206,12 @@ impl Session<'_> {
                  use. Or enter the name of a saved snapshot from your boat account."
             ),
             screen: ScreenKind::Embed,
-            key: if self.key.is_some() {
-                KeyState::Connected
-            } else {
-                KeyState::Missing
+            connection: match self.account {
+                None => Connection::Missing,
+                Some(BoatAccount::ApiKey(_)) => Connection::ApiKey,
+                Some(BoatAccount::SignedIn { .. }) => Connection::SignedIn,
             },
+            sign_in: self.boat.signs_in,
             default: false,
             available,
             detail,
@@ -589,25 +608,20 @@ impl Session<'_> {
         timeout: Option<Duration>,
         headers: &[(&str, &str)],
     ) -> Result<Answer, ProviderError> {
-        let key = self.key()?;
-        let mut request = self
-            .boat
-            .http
-            .request(method, format!("{}{path}", self.boat.base_url))
-            .bearer_auth(key)
-            .timeout(timeout.unwrap_or(REQUEST_TIMEOUT));
-        for (name, value) in headers {
-            request = request.header(*name, *value);
+        let token = self.token(None).await?;
+        let mut response = self
+            .request(method.clone(), path, body, timeout, headers, &token)
+            .await?;
+        // A sign-in's token can be refused before it expires (boat ended it, or it was renewed
+        // elsewhere): renew it once and try again.
+        if response.status() == StatusCode::UNAUTHORIZED
+            && matches!(self.account, Some(BoatAccount::SignedIn { .. }))
+        {
+            let token = self.token(Some(&token)).await?;
+            response = self
+                .request(method, path, body, timeout, headers, &token)
+                .await?;
         }
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        let response = request.send().await.map_err(|error| {
-            ProviderError::Unavailable(
-                NAME,
-                format!("could not reach boat: {}", without_url(&error)),
-            )
-        })?;
         if response.status().is_success() {
             return Ok(Answer::Ok(response));
         }
@@ -620,6 +634,35 @@ impl Session<'_> {
             .map(Duration::from_secs);
         let body: Value = response.json().await.unwrap_or(Value::Null);
         Ok(Answer::Refused(refusal(status, &body, retry_after)))
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+        headers: &[(&str, &str)],
+        token: &str,
+    ) -> Result<reqwest::Response, ProviderError> {
+        let mut request = self
+            .boat
+            .http
+            .request(method, format!("{}{path}", self.boat.base_url))
+            .bearer_auth(token)
+            .timeout(timeout.unwrap_or(REQUEST_TIMEOUT));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request.send().await.map_err(|error| {
+            ProviderError::Unavailable(
+                NAME,
+                format!("could not reach boat: {}", without_url(&error)),
+            )
+        })
     }
 }
 
