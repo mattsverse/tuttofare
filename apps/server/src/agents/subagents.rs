@@ -285,6 +285,7 @@ pub async fn spawn(
     };
     let child = super::create_subagent(db, &parent.space_id, fields, &parent.id, task).await?;
     crate::connectors::copy_agent_connectors(db, &parent.id, &child.id).await?;
+    crate::skills::copy_agent_skills(db, &parent.id, &child.id).await?;
     agents.start(&child.id).await;
 
     // Waiting for pi to start would hold up the parent's tool call; the outcome is reported.

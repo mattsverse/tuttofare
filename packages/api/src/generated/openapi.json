@@ -975,6 +975,104 @@
         }
       }
     },
+    "/api/v1/agents/{id}/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "The skills an agent uses.",
+        "operationId": "getAgentSkills",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSkills"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Chooses the skills an agent uses. A running agent picks them up without restarting, after its\ncurrent work.",
+        "operationId": "setAgentSkills",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSkills"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSkills"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A skill does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agents/{id}/start": {
       "post": {
         "tags": [
@@ -2209,6 +2307,103 @@
             }
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/skills/{id}": {
+      "delete": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Deletes a skill. Agents that used it stop seeing it.",
+        "operationId": "deleteSkill",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Changes a skill. Agents that use it see the change at once, or after their current work.\nAgents ask a person before each use of a skill unless it is always allowed.",
+        "operationId": "updateSkill",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Skill"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken in the space",
             "content": {
               "application/json": {
                 "schema": {
@@ -3832,6 +4027,114 @@
         }
       }
     },
+    "/api/v1/spaces/{space_id}/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "The space's skills.",
+        "operationId": "listSkills",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Skill"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Adds a skill to the space. Turn it on for agents with `setAgentSkills`.",
+        "operationId": "createSkill",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSkillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Skill"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The name is taken in the space",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/triggers/{id}": {
       "delete": {
         "tags": [
@@ -4109,6 +4412,20 @@
         ],
         "properties": {
           "connector_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AgentSkills": {
+        "type": "object",
+        "required": [
+          "skill_ids"
+        ],
+        "properties": {
+          "skill_ids": {
             "type": "array",
             "items": {
               "type": "string"
@@ -4886,6 +5203,28 @@
           }
         }
       },
+      "CreateSkillRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "The Markdown instructions, without front matter."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the skill does and when to use it."
+          },
+          "name": {
+            "type": "string",
+            "description": "Lowercase letters, digits and single hyphens, such as `release-notes`."
+          }
+        }
+      },
       "CreateSpaceInviteRequest": {
         "type": "object",
         "properties": {
@@ -5632,6 +5971,69 @@
           }
         }
       },
+      "Skill": {
+        "type": "object",
+        "description": "A skill of a space.",
+        "required": [
+          "id",
+          "space_id",
+          "name",
+          "description",
+          "body",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "always_allowed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a person chose Always allow, in epoch milliseconds: agents then use it without asking.\nUnset, each use waits for a person to allow it."
+          },
+          "body": {
+            "type": "string",
+            "description": "The Markdown instructions, without front matter."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_by_agent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent that saved it, when an agent did. That agent may change or delete it."
+          },
+          "created_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person who made it, when a person did."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the skill does and when to use it. The model reads this to decide whether to load it."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Lowercase letters, digits and single hyphens, such as `release-notes`. Unique in the space."
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "Space": {
         "type": "object",
         "description": "A space, as the signed-in person sees it.",
@@ -6125,6 +6527,37 @@
             "items": {
               "type": "string"
             }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateSkillRequest": {
+        "type": "object",
+        "description": "Changes to a skill. Omitted fields keep their value.",
+        "properties": {
+          "always_allowed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True lets agents use it without asking; false makes each use ask a person again."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "type": [

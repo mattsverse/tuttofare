@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,7 @@ use crate::connectors::Connectors;
 use crate::db::Db;
 use crate::runtime::{DIALOG_METHODS, PiProcess, RpcError, Runtime, SpawnOptions};
 use crate::secrets::{self, Cipher};
+use crate::skills;
 use crate::time::now_millis;
 use crate::triggers::Scheduler;
 
@@ -195,6 +197,8 @@ struct Inner {
     agents_dir: PathBuf,
     handles: Mutex<HashMap<String, Arc<Handle>>>,
     changes: broadcast::Sender<StatusChange>,
+    /// Held while an agent's skill files are rewritten, so two writes never interleave.
+    skill_files: tokio::sync::Mutex<()>,
 }
 
 struct Handle {
@@ -206,6 +210,14 @@ struct Handle {
     /// that catches up under it misses nothing and sees nothing twice.
     chat: Mutex<Chat>,
     process: Mutex<Option<Arc<PiProcess>>>,
+    /// Its skills changed while pi was starting, possibly after pi read them: reload once ready.
+    reload_skills: AtomicBool,
+    /// Questions Tuttofare itself asks a person ([`Supervisor::ask_person`]), by request id, with
+    /// where the answer goes. Each is also in `status.pending_input` while it waits.
+    questions: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    /// Set while an abort is under way: new questions are refused rather than asked, so none
+    /// holds up the run that is stopping.
+    questions_closed: AtomicBool,
     /// The supervising task. Held across start and stop so the two never interleave and two
     /// processes never share one session directory.
     run: tokio::sync::Mutex<Option<Run>>,
@@ -222,6 +234,10 @@ impl Handle {
             let mut status = lock(&self.status);
             let before = status.clone();
             change(&mut status);
+            // Questions no longer pending (the process stopped, say) get no answer: their askers
+            // see the sender dropped. Under the status lock, so it never drops a newer question.
+            lock(&self.questions)
+                .retain(|id, _| status.pending_input.iter().any(|request| &request.id == id));
             (*status != before).then(|| status.clone())
         };
         if let Some(status) = snapshot {
@@ -318,6 +334,7 @@ impl Supervisor {
                 agents_dir,
                 handles: Mutex::default(),
                 changes: broadcast::channel(EVENT_BUFFER).0,
+                skill_files: tokio::sync::Mutex::default(),
             }),
         })
     }
@@ -344,6 +361,9 @@ impl Supervisor {
             .get(id)
             .cloned()
             .ok_or(AnswerError::NotPending)?;
+        if lock(&handle.questions).contains_key(request_id) {
+            return answer_own(&handle, request_id, answer);
+        }
         let kind = lock(&handle.status)
             .pending_input
             .iter()
@@ -373,6 +393,73 @@ impl Supervisor {
             Vec::new()
         });
         Ok(())
+    }
+
+    /// Asks a person to pick one of `options` in the agent's conversation, as a question that
+    /// Tuttofare answers rather than pi. Waits until someone answers; `None` when the question
+    /// went away unanswered, such as when the agent stopped or the person dismissed it.
+    pub async fn ask_person(
+        &self,
+        id: &str,
+        title: String,
+        message: Option<String>,
+        options: &[&str],
+    ) -> Option<String> {
+        let handle = self.handle(id);
+        let request = InputRequest {
+            id: format!("tuttofare-{}", uuid::Uuid::now_v7()),
+            kind: InputKind::Select,
+            title,
+            message,
+            options: options.iter().map(|&option| option.to_owned()).collect(),
+            placeholder: None,
+            prefill: None,
+            expires_at: None,
+        };
+        let (answer, answered) = oneshot::channel();
+        let mut asked = false;
+        // The question and where its answer goes appear together, under the status lock.
+        handle.update(|status| {
+            if handle.questions_closed.load(Ordering::SeqCst) {
+                return;
+            }
+            lock(&handle.questions).insert(request.id.clone(), answer);
+            status.pending_input.push(request.clone());
+            asked = true;
+        });
+        if !asked {
+            return None;
+        }
+        handle.emit(|chat| chat.ask(&request));
+        answered.await.ok()
+    }
+
+    /// Aborts the agent's current work. Tuttofare's own questions ([`Self::ask_person`]) are
+    /// withdrawn first, and refused until the abort is done: pi waits for the tool calls behind
+    /// them, so it could not stop while one is open. Their askers get no answer, a denial.
+    ///
+    /// # Errors
+    ///
+    /// When pi does not take the abort.
+    pub async fn abort(&self, id: &str, pi: &PiProcess) -> Result<Value, RpcError> {
+        let handle = self.handle(id);
+        let mut withdrawn = Vec::new();
+        handle.update(|status| {
+            handle.questions_closed.store(true, Ordering::SeqCst);
+            withdrawn.extend(lock(&handle.questions).keys().cloned());
+            status
+                .pending_input
+                .retain(|request| !withdrawn.contains(&request.id));
+        });
+        handle.emit(|chat| {
+            for request_id in &withdrawn {
+                chat.resolved(request_id);
+            }
+            Vec::new()
+        });
+        let aborted = pi.request(json!({"type": "abort"})).await;
+        handle.questions_closed.store(false, Ordering::SeqCst);
+        aborted
     }
 
     /// A client is about to send as AG-UI run `run_id`, with its user message (id and text) if
@@ -521,6 +608,31 @@ impl Supervisor {
         }
     }
 
+    /// Rewrites the skill files of each agent after its skills changed, and has those running
+    /// read them again: at once when idle, else once their current work settles. Failures are
+    /// logged; the next start writes the files anew.
+    pub async fn refresh_skills(&self, ids: &[String]) {
+        for id in ids {
+            if let Err(error) = self.inner.write_skills(id).await {
+                tracing::warn!(agent = %id, %error, "could not write the agent's skills");
+                continue;
+            }
+            let Some(handle) = lock(&self.inner.handles).get(id).cloned() else {
+                // Never started: its next launch writes the files.
+                continue;
+            };
+            // Flag first, then look: a start under way that publishes its process meanwhile
+            // takes the flag and reloads, so exactly one side sends the reload.
+            handle.reload_skills.store(true, Ordering::SeqCst);
+            let process = lock(&handle.process).clone();
+            if let Some(pi) = process
+                && handle.reload_skills.swap(false, Ordering::SeqCst)
+            {
+                reload_skills(&pi, id).await;
+            }
+        }
+    }
+
     pub async fn restart(&self, id: &str) {
         self.stop(id).await;
         self.start(id).await;
@@ -571,6 +683,9 @@ impl Supervisor {
                         events: broadcast::channel(EVENT_BUFFER).0,
                         status: Mutex::default(),
                         process: Mutex::default(),
+                        reload_skills: AtomicBool::new(false),
+                        questions: Mutex::default(),
+                        questions_closed: AtomicBool::new(false),
                         run: tokio::sync::Mutex::default(),
                     })
                 }),
@@ -595,6 +710,8 @@ async fn supervise(
             status.state = RunState::Starting;
             status.busy = false;
         });
+        // This launch writes the current skills; only changes from here on need a reload.
+        handle.reload_skills.store(false, Ordering::SeqCst);
         let launched = tokio::select! {
             launched = inner.launch(&id) => launched,
             _ = &mut stop => {
@@ -634,6 +751,9 @@ async fn supervise(
                     continue;
                 }
                 *lock(&handle.process) = Some(Arc::clone(&pi));
+                if handle.reload_skills.swap(false, Ordering::SeqCst) {
+                    reload_skills(&pi, &id).await;
+                }
                 // Show watchers the conversation the fresh process resumed. Before the status
                 // says running, so a client that waits for that and then connects gets one
                 // snapshot (its own), not two.
@@ -681,6 +801,44 @@ async fn supervise(
             handle.update(stopped);
             return;
         }
+    }
+}
+
+/// Answers a question from [`Supervisor::ask_person`]: only one of its options counts.
+fn answer_own(handle: &Handle, request_id: &str, answer: InputAnswer) -> Result<(), AnswerError> {
+    let options = lock(&handle.status)
+        .pending_input
+        .iter()
+        .find(|request| request.id == request_id)
+        .map_or_default(|request| request.options.clone());
+    let choice = match answer {
+        InputAnswer::Value(value) if options.contains(&value) => Some(value),
+        InputAnswer::Cancelled => None,
+        InputAnswer::Value(_) | InputAnswer::Confirmed(_) => return Err(AnswerError::Mismatch),
+    };
+    let asker = lock(&handle.questions).remove(request_id);
+    if let (Some(asker), Some(choice)) = (asker, choice)
+        && asker.send(choice).is_err()
+    {
+        tracing::debug!(request = %request_id, "nobody waits for this answer any more");
+    }
+    handle.update(|status| {
+        status
+            .pending_input
+            .retain(|request| request.id != request_id);
+    });
+    handle.emit(|chat| {
+        chat.resolved(request_id);
+        Vec::new()
+    });
+    Ok(())
+}
+
+/// Has pi read its skill files again (see [`skills::RELOAD_COMMAND`]).
+async fn reload_skills(pi: &PiProcess, id: &str) {
+    let reload = json!({"type": "prompt", "message": skills::RELOAD_COMMAND});
+    if let Err(error) = pi.request(reload).await {
+        tracing::warn!(agent = %id, %error, "could not reload the agent's skills");
     }
 }
 
@@ -825,6 +983,7 @@ impl Inner {
         let extensions = pi_dir.join("extensions");
         tokio::fs::create_dir_all(&extensions).await.map_err(io)?;
         self.write_extensions(&extensions, &agent, &place).await?;
+        self.write_skills(id).await?;
         match models_json {
             Some(models) => {
                 tokio::fs::create_dir_all(&pi_dir).await.map_err(io)?;
@@ -909,6 +1068,7 @@ impl Inner {
                 !top_level,
             ),
             ("tuttofare-computer.ts", computers::EXTENSION, has_computer),
+            ("tuttofare-skills.ts", skills::EXTENSION, true),
         ];
         for (file, source, wanted) in owned {
             let path = dir.join(file);
@@ -921,6 +1081,18 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// Writes the agent's skills to `~/.pi/agent/skills`, which Tuttofare owns.
+    async fn write_skills(&self, id: &str) -> Result<(), String> {
+        let _writing = self.skill_files.lock().await;
+        let list = skills::for_agent(&self.db, id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let dir = self.agents_dir.join(id).join("home/.pi/agent/skills");
+        skills::write_dir(&dir, &list)
+            .await
+            .map_err(|error| format!("could not write {}: {error}", dir.display()))
     }
 
     /// The agent's instructions, and for a sub-agent what it is and what for.
