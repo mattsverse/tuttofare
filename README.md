@@ -121,11 +121,28 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
 - Agent messages: `list_agents` shows the other agents of the same space (id, name, description, running), and
   `send_message` (`to`: an id or exact name) delivers a prompt headed `[message from agent "<name>" (<id>)…]`
   through the same path as triggers. A reply is a new `send_message`; stopped agents are refused.
+- Skills (`apps/server/src/skills.rs`): [Agent Skills](https://agentskills.io/specification) kept per space
+  (`/api/v1/spaces/{space_id}/skills`, any member) and turned on per agent (`PUT /api/v1/agents/{id}/skills`).
+  Agents get `list_skills`, `save_skill` and `delete_skill`; a skill an agent saves records it in
+  `created_by_agent_id`, is turned on for it, and is the only kind it may change or delete. Each save or delete
+  waits for a person to approve it. Each agent's skills
+  are written to `home/.pi/agent/skills/<name>/SKILL.md` (Tuttofare owns that directory) at launch and on every
+  change. A running agent then gets `/tuttofare-reload-skills`, a command from `skills/extension.ts` (written as
+  `tuttofare-skills.ts`) that reloads pi's resources, after the current run if busy, so skills never restart
+  an agent. Sub-agents get their parent's skills and cannot save any.
+- Skill confirmations: before pi reads a skill's `SKILL.md` (how it loads one), the same extension asks
+  Tuttofare (`request_skill_use`), which asks a person in the agent's conversation: Allow (this run), Always
+  allow (sets `always_allowed_at`; every agent then uses it without asking, until someone picks "Ask before use"
+  in Settings → Skills) or Deny. A sub-agent asks in its own conversation, and its parent's sub-agent tray
+  marks it as needing input. These
+  questions, like the save and delete approvals, are Tuttofare's own (`Supervisor::ask_person`): they sit in
+  `status.pending_input` and are answered with the usual input endpoint, and the run waits until someone
+  answers. Stopping the run (`/abort`) withdraws them as denials, since pi cannot stop while one is open. A model that reads the file another way, such as with `bash`, is not stopped.
 - Sub-agents (`agents/subagents.rs`): an agent can start helpers for work that would block it.
   `spawn_subagent` (task, prompt, optional name and model) creates an agent row with a `parent_id`
   and returns at once; `list_subagents`, `message_subagent` (`urgent` steers: pi reads it after the
   current step) and `stop_subagent` follow up. A sub-agent shares the working directory and computer
-  of the agent at the top of its tree, gets its parent's model, instructions and connectors, and has
+  of the agent at the top of its tree, gets its parent's model, instructions, connectors and skills, and has
   only the computer tools and `message_parent`: no `ask_user` (questions go to the parent, which
   orchestrates), no self-management, no messages to other agents. Each time it settles, its last
   message is stored as `subtask.result` and delivered to the parent headed `[sub-agent "<name>"
