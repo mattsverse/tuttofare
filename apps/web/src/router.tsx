@@ -13,6 +13,7 @@ import { SecretsPage } from '@/routes/SecretsPage'
 import { SessionsPage } from '@/routes/SessionsPage'
 import { SettingsLayout } from '@/routes/SettingsLayout'
 import { SetupPage } from '@/routes/SetupPage'
+import { SkillsPage } from '@/routes/SkillsPage'
 import { SpacePage } from '@/routes/SpacePage'
 import { RouteError } from '@/routes/RouteError'
 import { NewSpacePage, SpaceGate, SpaceRedirect } from '@/routes/SpaceRoutes'
@@ -75,6 +76,7 @@ export const router = createBrowserRouter([
                       { path: 'providers', element: <ProvidersPage /> },
                       { path: 'computers', element: <ComputersPage /> },
                       { path: 'connectors', element: <ConnectorsPage /> },
+                      { path: 'skills', element: <SkillsPage /> },
                       { path: 'secrets', element: <SecretsPage /> },
                       { path: 'profile', element: <ProfilePage /> },
                       { path: 'sessions', element: <SessionsPage /> },

@@ -3,6 +3,7 @@ import {
   type AgentStatus,
   getAgentQueryKey,
   listAgentsQueryKey,
+  listSkillsQueryKey,
   listTriggersQueryKey,
 } from '@tuttofare/api'
 import { useEffect, useSyncExternalStore } from 'react'
@@ -62,6 +63,8 @@ export function useSeen(): Record<string, number> {
 
 /** Every cached `listSubagents` query, whatever its parent: query keys match partially. */
 const subagentLists = { queryKey: [{ _id: 'listSubagents' }] }
+/** Every cached `getAgentSkills` query, whatever its agent. */
+export const agentSkillLists = { queryKey: [{ _id: 'getAgentSkills' }] }
 
 function applyStatus(spaceId: string, agentId: string, status: AgentStatus) {
   const agentsKey = listAgentsQueryKey({ path: { space_id: spaceId } })
@@ -85,10 +88,13 @@ function applyStatus(spaceId: string, agentId: string, status: AgentStatus) {
   if (!known) void queryClient.invalidateQueries(subagentLists)
   if (!known || (settled && !isSubagent)) void queryClient.invalidateQueries({ queryKey: agentsKey })
   if (settled && isSubagent) void queryClient.invalidateQueries(subagentLists)
-  // The agent may have changed its own description, avatar or schedules while it worked.
+  // The agent may have changed its own description, avatar, schedules or skills while it worked.
+  // A skill it deleted may have been on for other agents too.
   if (settled) {
     void queryClient.invalidateQueries({ queryKey: getAgentQueryKey(path) })
     void queryClient.invalidateQueries({ queryKey: listTriggersQueryKey(path) })
+    void queryClient.invalidateQueries({ queryKey: listSkillsQueryKey({ path: { space_id: spaceId } }) })
+    void queryClient.invalidateQueries(agentSkillLists)
   }
 }
 

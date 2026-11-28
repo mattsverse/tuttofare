@@ -1,4 +1,5 @@
 import {
+  BookOpenIcon,
   CableIcon,
   KeyRoundIcon,
   MonitorSmartphoneIcon,
@@ -12,12 +13,13 @@ import { PageBody, PageHeader } from '@/routes/AppLayout'
 import { useIsSpaceOwner, useSpace, useSpaceLink } from '@/lib/space'
 import { cn } from '@/lib/utils'
 
-/** What a space shares: its members, models, computers, connectors and secrets. */
+/** What a space shares: its members, models, computers, connectors, skills and secrets. */
 const spaceSections = [
   { to: 'space', label: 'Members', icon: UsersIcon },
   { to: 'providers', label: 'Model providers', icon: PlugIcon },
   { to: 'computers', label: 'Computers', icon: ServerIcon },
   { to: 'connectors', label: 'Connectors', icon: CableIcon },
+  { to: 'skills', label: 'Skills', icon: BookOpenIcon },
   { to: 'secrets', label: 'Secrets', icon: KeyRoundIcon, ownersOnly: true },
 ]
 
