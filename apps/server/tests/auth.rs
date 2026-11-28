@@ -18,8 +18,9 @@ use tower::ServiceExt;
 use tuttofare_server::agents::Supervisor;
 use tuttofare_server::app::{self, AppState};
 use tuttofare_server::auth::setup::SetupGate;
+use tuttofare_server::channels::Channels;
 use tuttofare_server::computers::{Computers, Providers};
-use tuttofare_server::config::{ComputerArgs, Config, RuntimeArgs};
+use tuttofare_server::config::{ChannelArgs, ComputerArgs, Config, RuntimeArgs};
 use tuttofare_server::connectors::Connectors;
 use tuttofare_server::db::Db;
 use tuttofare_server::runtime::Runtime;
@@ -53,28 +54,42 @@ async fn test_app() -> TestApp {
     );
     let connectors = Connectors::new(db.clone(), Cipher::random(), ORIGIN).unwrap();
     let secrets = Secrets::new(db.clone(), Cipher::random()).unwrap();
+    let agents = Supervisor::new(
+        db.clone(),
+        Runtime::new(RuntimeArgs {
+            runtime_dir: dir.path().join("runtimes"),
+            pi_bin: None,
+        }),
+        secrets.clone(),
+        Scheduler::new(),
+        computers.clone(),
+        connectors.clone(),
+        &dir.path().join("agents"),
+    )
+    .unwrap();
+    let channels = Channels::new(
+        db.clone(),
+        Cipher::random(),
+        agents.clone(),
+        ORIGIN,
+        ChannelArgs {
+            telegram_api_url: "http://127.0.0.1:9".into(),
+            discord_api_url: "http://127.0.0.1:9".into(),
+            slack_api_url: "http://127.0.0.1:9".into(),
+        },
+    )
+    .unwrap();
     let state = AppState {
         db: db.clone(),
         config: Config::new(ORIGIN),
         setup: SetupGate::with_token(SETUP_TOKEN.into()),
         cipher: Cipher::random(),
-        secrets: secrets.clone(),
-        agents: Supervisor::new(
-            db.clone(),
-            Runtime::new(RuntimeArgs {
-                runtime_dir: dir.path().join("runtimes"),
-                pi_bin: None,
-            }),
-            secrets,
-            Scheduler::new(),
-            computers.clone(),
-            connectors.clone(),
-            &dir.path().join("agents"),
-        )
-        .unwrap(),
+        secrets,
+        agents,
         scheduler: Scheduler::new(),
         computers,
         connectors,
+        channels,
     };
     TestApp {
         router: app::router(state),

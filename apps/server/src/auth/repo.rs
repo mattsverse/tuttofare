@@ -160,7 +160,7 @@ pub(super) async fn credentials(db: &Db, email: &str) -> ApiResult<Option<(Strin
     )
 }
 
-pub(super) async fn user_by_id(db: &Db, id: &str) -> ApiResult<User> {
+pub(crate) async fn user_by_id(db: &Db, id: &str) -> ApiResult<User> {
     let row: UserRow =
         sqlx::query_as("SELECT id, email, name, role, created_at FROM users WHERE id = $1")
             .bind(id)

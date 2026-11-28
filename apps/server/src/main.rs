@@ -7,8 +7,11 @@ use tracing_subscriber::EnvFilter;
 use tuttofare_server::agents::{Supervisor, subagents};
 use tuttofare_server::app::{self, AppState};
 use tuttofare_server::auth::setup::SetupGate;
+use tuttofare_server::channels::Channels;
 use tuttofare_server::computers::{Computers, Providers};
-use tuttofare_server::config::{ComputerArgs, Config, DatabaseArgs, RuntimeArgs, ServeArgs};
+use tuttofare_server::config::{
+    ChannelArgs, ComputerArgs, Config, DatabaseArgs, RuntimeArgs, ServeArgs,
+};
 use tuttofare_server::connectors::Connectors;
 use tuttofare_server::db::Db;
 use tuttofare_server::runtime::Runtime;
@@ -34,6 +37,8 @@ enum Command {
         runtime: RuntimeArgs,
         #[command(flatten)]
         computers: ComputerArgs,
+        #[command(flatten)]
+        channels: Box<ChannelArgs>,
     },
     /// Download and verify the pinned pi release, then print its path. Docker images run this at
     /// build time so the server never downloads at runtime.
@@ -102,6 +107,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             serve,
             runtime,
             computers,
+            channels,
         } => {
             // Held until exit: two servers on one data directory would each run every agent.
             let _lock = lock_data_dir(&serve.data_dir)?;
@@ -138,6 +144,17 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if resumed > 0 {
                 tracing::info!(count = resumed, "resuming agents");
             }
+            let channels = Channels::new(
+                db.clone(),
+                cipher.clone(),
+                agents.clone(),
+                &config.origin,
+                *channels,
+            )?;
+            let bots = channels.spawn().await?;
+            if bots > 0 {
+                tracing::info!(count = bots, "connecting chat bots");
+            }
             scheduler.spawn(db.clone(), agents.clone());
             computers.spawn_sweeper();
             subagents::spawn_sweeper(&agents);
@@ -152,6 +169,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 scheduler,
                 computers,
                 connectors,
+                channels,
             });
             axum::serve(listener, router)
                 .with_graceful_shutdown(shutdown_signal())

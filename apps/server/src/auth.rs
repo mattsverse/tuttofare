@@ -16,6 +16,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 
+pub(crate) use repo::user_by_id;
 pub use repo::{Role, User, delete_expired_sessions};
 pub use routes::router;
 

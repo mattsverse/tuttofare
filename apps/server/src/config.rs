@@ -107,6 +107,32 @@ impl ComputerArgs {
     }
 }
 
+/// Where the chat platforms' APIs are, for agents' bots. Tests point these at fakes.
+#[derive(Debug, Clone, Args)]
+pub struct ChannelArgs {
+    /// The Telegram Bot API.
+    #[arg(
+        long,
+        env = "TUTTOFARE_TELEGRAM_API_URL",
+        default_value = "https://api.telegram.org"
+    )]
+    pub telegram_api_url: String,
+    /// The Discord HTTP API. The Gateway's address comes from it.
+    #[arg(
+        long,
+        env = "TUTTOFARE_DISCORD_API_URL",
+        default_value = "https://discord.com/api/v10"
+    )]
+    pub discord_api_url: String,
+    /// The Slack Web API. The Socket Mode address comes from it.
+    #[arg(
+        long,
+        env = "TUTTOFARE_SLACK_API_URL",
+        default_value = "https://slack.com/api"
+    )]
+    pub slack_api_url: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub origin: String,
