@@ -25,11 +25,25 @@ Adding or removing a computer restarts a running agent, so its tools change.
 | `computer_run` | Runs a command as root in `/root`, with bash when the image has it. Default timeout 120 s, up to 30 min; each output keeps its last 64 KiB. |
 | `computer_read_file`, `computer_write_file` | Reads and writes files on the box. |
 | `computer_sleep` | Puts the box to sleep when the agent is done. |
+| `request_takeover` | Asks a person to take over the screen for what only they can do, such as a sign-in, a captcha or a one-time code. Waits up to an hour. Only for agents you made whose computer has a screen. |
 
 ## Screen
 
-Open the computer from the agent's panel to see its desktop. It opens **view-only**; **Take control**
-sends your keyboard and mouse. Programs the agent starts with `computer_run` appear there.
+Open the computer from the agent's panel to see its desktop. It opens **view-only**. Programs the agent
+starts with `computer_run` appear there.
+
+**Take control** gives you the keyboard and mouse. One person has control at a time, and everyone watching
+sees who. **Hand back** returns the computer to the agent, with an optional note for it. Control also ends
+when you close the screen, or after 10 minutes without input. On boat.dev, where the page cannot see what
+you type in boat's viewer, moving the pointer into the screen or clicking into it counts as input.
+
+When the agent asks you to take over, its request appears in the conversation. **Take control** opens the
+screen in control, **Done** hands the computer back with your note, and **Decline** tells the agent to find
+another way.
+
+On Docker, the server drops input from anyone without control. boat.dev's viewer has no view-only mode, so
+the page covers it until you take control. That prevents slips, but it does not stop a member who means to
+get around it.
 
 ## Docker
 

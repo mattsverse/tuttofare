@@ -413,6 +413,128 @@
         }
       }
     },
+    "/api/v1/agents/{id}/computer/control": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Takes control of the computer's screen for the signed-in person, or keeps it. Control ends\nunless renewed with this call at least every minute, after 10 minutes without input, or when\nhanded back. While a person has control, over VNC only their keyboard and mouse reach the\ncomputer. A sub-agent's computer is its top agent's.",
+        "operationId": "takeComputerControl",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeControlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerControl"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, someone else has control (`control_taken`), or a renewal of control that ended (`control_lapsed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/computer/control/release": {
+      "post": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Hands control of the computer's screen back to the agent, answering its requests for a person\nwith `note`.",
+        "operationId": "releaseComputerControl",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseControlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "description": "The note is too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No computer, or the person does not have control (`not_in_control`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agents/{id}/computer/desktop": {
       "post": {
         "tags": [
@@ -478,7 +600,7 @@
         "tags": [
           "computers"
         ],
-        "summary": "The computer's screen as a WebSocket carrying VNC (RFB 3.8) in binary messages, for a viewer\nsuch as noVNC. Wakes the computer, which stays awake while the screen is open. Whoever holds\nthe socket sees the screen and can use its keyboard and mouse; a viewer decides whether to send\ninput. Answers 409 `no_screen` before upgrading when the image has no desktop.",
+        "summary": "The computer's screen as a WebSocket carrying VNC (RFB 3.8) in binary messages, for a viewer\nsuch as noVNC. Wakes the computer, which stays awake while the screen is open. Everyone with\nthe socket sees the screen; their keyboard, mouse and clipboard reach the computer only while\nthey have control (`takeComputerControl`), and are dropped otherwise. Answers 409 `no_screen`\nbefore upgrading when the image has no desktop.",
         "operationId": "computerScreen",
         "parameters": [
           {
@@ -855,7 +977,7 @@
             }
           },
           "409": {
-            "description": "The agent is no longer waiting for this answer",
+            "description": "The agent is no longer waiting for this answer, or someone else has control of the computer (`control_taken`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4733,6 +4855,17 @@
             "type": "boolean",
             "description": "True while pi works on a prompt, from `agent_start` to `agent_settled`."
           },
+          "control": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ComputerControl",
+                "description": "The person in control of the agent's computer screen, if anyone. Shown on the agent that\nowns the computer; its sub-agents share that control."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "last_error": {
             "type": [
               "string",
@@ -4784,7 +4917,7 @@
       },
       "AnswerInputRequest": {
         "type": "object",
-        "description": "An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,\n`confirmed` for `confirm`, or neither to dismiss the question.",
+        "description": "An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,\n`confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a\nnote for the agent, may be empty) once done, which also hands back control, or neither to\ndecline.",
         "properties": {
           "confirmed": {
             "type": [
@@ -5104,6 +5237,28 @@
           "updated_at": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ComputerControl": {
+        "type": "object",
+        "description": "The person in control of a computer's screen.",
+        "required": [
+          "user_id",
+          "user_name",
+          "since"
+        ],
+        "properties": {
+          "since": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When they took control, in epoch milliseconds."
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "user_name": {
+            "type": "string"
           }
         }
       },
@@ -5821,7 +5976,8 @@
           "select",
           "confirm",
           "input",
-          "editor"
+          "editor",
+          "takeover"
         ]
       },
       "InputRequest": {
@@ -6273,6 +6429,18 @@
           },
           "source": {
             "$ref": "#/components/schemas/SecretSource"
+          }
+        }
+      },
+      "ReleaseControlRequest": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the agent should know: what was done, or what is left to it."
           }
         }
       },
@@ -6808,6 +6976,25 @@
           "task": {
             "type": "string",
             "description": "What the parent asked for, in a line."
+          }
+        }
+      },
+      "TakeControlRequest": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when the person used the screen since the last renewal. Viewers that cannot see the\nperson's input (a provider's own viewer in a frame) say so here; input over VNC counts by\nitself. Defaults to true."
+          },
+          "renew": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only keep control the person already has: a renewal that arrives after they handed it back,\nor after it lapsed, answers 409 `control_lapsed` instead of taking control again."
           }
         }
       },

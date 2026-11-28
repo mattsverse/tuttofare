@@ -231,11 +231,28 @@ agent's panel or `POST /api/v1/agents/{id}/computer`.
   Docker computers on the `tuttofare-desktop` image have a desktop (Xfce on Xvfb, 1280×800, with
   Firefox ESR) that people can watch and take over from the agent's panel. `GET
   /api/v1/agents/{id}/computer/screen` is a WebSocket carrying VNC, which the web app shows with
-  [noVNC](https://github.com/novnc/noVNC). It opens view-only; "Take control" sends the person's
-  keyboard and mouse. Inside the box x11vnc listens on localhost only, and each viewer is bridged to it with
-  `tuttofare-screen` (socat) over the provider's exec, so no port is published and Tuttofare's sign-in is the
-  only way in. The socket refuses foreign `Origin`s, wakes the box, and keeps it awake while open. GUI
-  programs the agent starts with `computer_run` show up on the screen (`DISPLAY=:0`).
+  [noVNC](https://github.com/novnc/noVNC). Inside the box x11vnc listens on localhost only, and each viewer is
+  bridged to it with `tuttofare-screen` (socat) over the provider's exec, so no port is published and
+  Tuttofare's sign-in is the only way in. The socket refuses foreign `Origin`s, wakes the box, and keeps it
+  awake while open. GUI programs the agent starts with `computer_run` show up on the screen (`DISPLAY=:0`).
+- **Control:** the screen opens view-only. One person at a time takes control (`POST
+  /api/v1/agents/{id}/computer/control`, `computers/control.rs`), and everyone sees who has it in
+  `status.control`. It lasts while their page renews it (at least every minute) and until 10 minutes pass
+  without input, or until they hand it back (`POST …/computer/control/release`, with an optional note for
+  the agent). Control lives in memory, so a server restart hands every computer back. On Docker the server
+  enforces it: the screen socket reads the viewer's VNC messages (`computers/rfb.rs`) and drops keyboard,
+  mouse, clipboard and resize input from anyone without control, and closes on messages it cannot read.
+  boat's viewer has no view-only mode, so there the web app covers the frame until the person takes control:
+  that guards against slips, not against a member who means to get around it. Nor can the page see input
+  inside boat's viewer, so there the screen counts as used when the pointer enters it or it gets the focus.
+  A renewal (`"renew": true`) only keeps control: after a handback or a lapse it answers 409
+  `control_lapsed`. A run that settles (an abort) or a pi that exits withdraws its takeover requests. Sub-agents share the control
+  of their top agent's computer.
+- **Takeovers:** agents a person made whose computer has a screen (boat.dev, or Docker's
+  `tuttofare-desktop`) also get `request_takeover` (`computers/takeover.ts`), for what only a person can do
+  on screen: sign-ins, captchas, one-time codes. The request shows in `status.pending_input` as a `takeover`
+  and waits up to an hour. Handing back control answers it with the note; answering it with a `value`
+  (which also hands back control) does the same, and dismissing it declines.
 - **Providers:** people choose one per computer. `GET /api/v1/spaces/{space_id}/computer-providers` lists
   them and whether each works for the space right now, with what the image field means there (`image_hint`). A
   provider is a variant of `computers::provider::Provider` plus a module beside `docker.rs`; providers that

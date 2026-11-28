@@ -62,6 +62,7 @@ export type AgentStatus = {
      * True while pi works on a prompt, from `agent_start` to `agent_settled`.
      */
     busy: boolean;
+    control?: ComputerControl | null;
     /**
      * Why the last start failed or the process exited.
      */
@@ -92,7 +93,9 @@ export type AgentStatusEvent = {
 
 /**
  * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
- * `confirmed` for `confirm`, or neither to dismiss the question.
+ * `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
+ * note for the agent, may be empty) once done, which also hands back control, or neither to
+ * decline.
  */
 export type AnswerInputRequest = {
     confirmed?: boolean | null;
@@ -235,6 +238,18 @@ export type Computer = {
     screen: ScreenKind;
     state: ComputerState;
     updated_at: number;
+};
+
+/**
+ * The person in control of a computer's screen.
+ */
+export type ComputerControl = {
+    /**
+     * When they took control, in epoch milliseconds.
+     */
+    since: number;
+    user_id: string;
+    user_name: string;
 };
 
 export type ComputerDesktop = {
@@ -587,7 +602,7 @@ export type InputFormat = 'password' | 'uri';
 /**
  * The kind of answer a question expects.
  */
-export type InputKind = 'select' | 'confirm' | 'input' | 'editor';
+export type InputKind = 'select' | 'confirm' | 'input' | 'editor' | 'takeover';
 
 /**
  * A question pi asked through an extension dialog, waiting for a person.
@@ -795,6 +810,13 @@ export type PutSecretSourceResponse = {
      */
     deleted_local_secrets: number;
     source: SecretSource;
+};
+
+export type ReleaseControlRequest = {
+    /**
+     * What the agent should know: what was done, or what is left to it.
+     */
+    note?: string | null;
 };
 
 export type Role = 'admin' | 'member';
@@ -1054,6 +1076,20 @@ export type Subtask = {
      * What the parent asked for, in a line.
      */
     task: string;
+};
+
+export type TakeControlRequest = {
+    /**
+     * True when the person used the screen since the last renewal. Viewers that cannot see the
+     * person's input (a provider's own viewer in a frame) say so here; input over VNC counts by
+     * itself. Defaults to true.
+     */
+    active?: boolean | null;
+    /**
+     * Only keep control the person already has: a renewal that arrives after they handed it back,
+     * or after it lapsed, answers 409 `control_lapsed` instead of taking control again.
+     */
+    renew?: boolean | null;
 };
 
 /**
@@ -1482,6 +1518,66 @@ export type CreateComputerResponses = {
 
 export type CreateComputerResponse = CreateComputerResponses[keyof CreateComputerResponses];
 
+export type TakeComputerControlData = {
+    body: TakeControlRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/control';
+};
+
+export type TakeComputerControlErrors = {
+    404: Problem;
+    /**
+     * No computer, someone else has control (`control_taken`), or a renewal of control that ended (`control_lapsed`)
+     */
+    409: Problem;
+};
+
+export type TakeComputerControlError = TakeComputerControlErrors[keyof TakeComputerControlErrors];
+
+export type TakeComputerControlResponses = {
+    200: ComputerControl;
+};
+
+export type TakeComputerControlResponse = TakeComputerControlResponses[keyof TakeComputerControlResponses];
+
+export type ReleaseComputerControlData = {
+    body: ReleaseControlRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/control/release';
+};
+
+export type ReleaseComputerControlErrors = {
+    /**
+     * The note is too long
+     */
+    400: Problem;
+    404: Problem;
+    /**
+     * No computer, or the person does not have control (`not_in_control`)
+     */
+    409: Problem;
+};
+
+export type ReleaseComputerControlError = ReleaseComputerControlErrors[keyof ReleaseComputerControlErrors];
+
+export type ReleaseComputerControlResponses = {
+    204: void;
+};
+
+export type ReleaseComputerControlResponse = ReleaseComputerControlResponses[keyof ReleaseComputerControlResponses];
+
 export type OpenComputerDesktopData = {
     body?: never;
     path: {
@@ -1712,7 +1808,7 @@ export type AnswerInputErrors = {
     400: Problem;
     404: Problem;
     /**
-     * The agent is no longer waiting for this answer
+     * The agent is no longer waiting for this answer, or someone else has control of the computer (`control_taken`)
      */
     409: Problem;
 };

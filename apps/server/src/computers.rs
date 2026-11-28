@@ -9,11 +9,14 @@
 //!
 //! Computers on a desktop image also have a screen: [`Computers::screen`] connects to the box's VNC
 //! server, which the web app shows over a WebSocket (`routes.rs`). Providers with a viewer of their
-//! own (boat.dev) give a short-lived URL to it instead ([`Computers::desktop_url`]).
+//! own (boat.dev) give a short-lived URL to it instead ([`Computers::desktop_url`]). One person at
+//! a time can take control of a screen ([`control`]); the agent can ask for one.
 
 mod boat;
+pub mod control;
 mod docker;
 pub mod provider;
+mod rfb;
 mod routes;
 
 use std::collections::HashMap;
@@ -29,6 +32,7 @@ pub use boat::oauth::{
     CALLBACK_PATH as BOAT_CALLBACK_PATH, Callback as BoatCallback, Client as BoatClient,
     TOKENS_SECRET as BOAT_TOKENS_SECRET,
 };
+pub use control::{ComputerControl, ControlChange, Controls, TakeoverOutcome};
 pub use provider::{
     Attached, ComputerProviderInfo, ComputerProviderKind, Connection, Credentials, Providers,
     ScreenKind,
@@ -45,6 +49,9 @@ use provider::{BoatAccount, BoxSpec, BoxState, ExecOutput, ExecRequest, Provider
 /// The pi extension with the agent's computer tools. Written to the extensions of agents that
 /// have a computer.
 pub const EXTENSION: &str = include_str!("computers/computer.ts");
+/// The pi extension with `request_takeover`. Written to the extensions of agents a person made
+/// whose computer has a screen.
+pub const TAKEOVER_EXTENSION: &str = include_str!("computers/takeover.ts");
 
 pub const DEFAULT_AUTO_SLEEP_MINUTES: i64 = 15;
 const MAX_AUTO_SLEEP_MINUTES: i64 = 7 * 24 * 60;
@@ -260,6 +267,7 @@ struct Inner {
     boat_oauth: OAuth,
     /// By computer id.
     slots: Mutex<HashMap<String, Arc<Slot>>>,
+    controls: Controls,
 }
 
 /// The settings a new computer starts with, already validated.
@@ -282,8 +290,32 @@ impl Computers {
                 providers,
                 boat_oauth,
                 slots: Mutex::default(),
+                controls: Controls::default(),
             }),
         }
+    }
+
+    /// Who controls each computer's screen.
+    #[must_use]
+    pub fn controls(&self) -> &Controls {
+        &self.inner.controls
+    }
+
+    /// Whether the agent's computer has a screen people can take over: boat.dev's desktop, or
+    /// Docker's own desktop image.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be read.
+    pub async fn has_screen(&self, agent_id: &str) -> ApiResult<bool> {
+        Ok(self
+            .row(agent_id)
+            .await?
+            .is_some_and(|row| match row.kind() {
+                Ok(ComputerProviderKind::Boat) => true,
+                Ok(ComputerProviderKind::Docker) => row.image == docker::DESKTOP_IMAGE,
+                Err(_) => false,
+            }))
     }
 
     /// Every provider and whether `space_id` can use it right now.
@@ -743,6 +775,9 @@ impl Computers {
             .execute(self.inner.db.pool())
             .await?;
         lock(&self.inner.slots).remove(&row.id);
+        self.inner
+            .controls
+            .forget(agent_id, "the computer was deleted");
         Ok(())
     }
 
@@ -849,6 +884,7 @@ impl Computers {
     /// Puts idle boxes to sleep every [`SWEEP_EVERY`], also those left awake by an earlier run
     /// of the server.
     pub fn spawn_sweeper(&self) {
+        self.inner.controls.spawn_sweeper();
         let computers = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SWEEP_EVERY);

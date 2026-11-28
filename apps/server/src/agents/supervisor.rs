@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,8 @@ use utoipa::ToSchema;
 use super::agui::Chat;
 use super::subagents;
 use super::tools::{self, ToolCall};
-use crate::computers::{self, Computers};
+use crate::auth::User;
+use crate::computers::{self, ComputerControl, Computers, ControlChange, TakeoverOutcome};
 use crate::connectors::Connectors;
 use crate::db::Db;
 use crate::error::ApiError;
@@ -69,6 +70,9 @@ pub struct AgentStatus {
     /// When the agent last finished its work (`agent_settled`), in epoch milliseconds. Not kept
     /// across server restarts.
     pub settled_at: Option<i64>,
+    /// The person in control of the agent's computer screen, if anyone. Shown on the agent that
+    /// owns the computer; its sub-agents share that control.
+    pub control: Option<ComputerControl>,
 }
 
 impl Default for AgentStatus {
@@ -80,6 +84,7 @@ impl Default for AgentStatus {
             restarts: 0,
             pending_input: Vec::new(),
             settled_at: None,
+            control: None,
         }
     }
 }
@@ -96,6 +101,10 @@ pub enum InputKind {
     Input,
     /// Multi-line text, starting from `prefill` (a `value`).
     Editor,
+    /// A person to take control of the computer's screen and do what `title` says
+    /// (`request_takeover`). Answer with a `value` (a note for the agent, may be empty) when done,
+    /// which also hands back control, or dismiss it to decline.
+    Takeover,
 }
 
 /// A question pi asked through an extension dialog, waiting for a person.
@@ -161,6 +170,24 @@ pub struct Answer {
 pub const SIGNED_IN: &str = "Signed in";
 
 impl InputRequest {
+    /// The agent's request for a person to take over its computer, answered by Tuttofare.
+    #[must_use]
+    pub fn takeover(id: &str, reason: &str, expires_at: i64) -> Self {
+        Self {
+            id: id.to_owned(),
+            kind: InputKind::Takeover,
+            title: reason.to_owned(),
+            message: None,
+            options: Vec::new(),
+            placeholder: None,
+            prefill: None,
+            expires_at: Some(expires_at),
+            fields: Vec::new(),
+            owners_only: false,
+            sign_in_connector_id: None,
+        }
+    }
+
     /// Reads a pi `extension_ui_request` that opens a dialog.
     fn from_pi(event: &Value) -> Option<Self> {
         let method = event["method"].as_str()?;
@@ -206,6 +233,9 @@ pub enum AnswerError {
     NotPending,
     #[error("this answer does not fit the question")]
     Mismatch,
+    /// Someone else has control of the computer, so only they can hand it back.
+    #[error("{0} has control of this computer")]
+    ControlTaken(String),
     #[error(transparent)]
     Rpc(#[from] RpcError),
 }
@@ -276,6 +306,12 @@ struct Handle {
     /// The supervising task. Held across start and stop so the two never interleave and two
     /// processes never share one session directory.
     run: tokio::sync::Mutex<Option<Run>>,
+    /// Counts runs that ended (settled, or their process exited). A tool call that waits for a
+    /// person reads it when pi asks, so it can tell that its run ended before it was registered.
+    ended_runs: AtomicU64,
+    /// Held while a run ends and while a call of the run in progress registers a request, so a
+    /// request is either registered before the run ends (and withdrawn with it) or not at all.
+    run_gate: Mutex<()>,
 }
 
 struct Run {
@@ -317,6 +353,18 @@ impl Handle {
         for event in step(&mut chat) {
             publish(&self.events, AgentEvent::Agui(event));
         }
+    }
+
+    fn drop_input(&self, request_id: &str) {
+        self.update(|status| {
+            status
+                .pending_input
+                .retain(|request| request.id != request_id);
+        });
+        self.emit(|chat| {
+            chat.resolved(request_id);
+            Vec::new()
+        });
     }
 
     /// pi settled: `history` is the conversation it stored, when it could be read.
@@ -378,7 +426,8 @@ impl Supervisor {
         // pi resolves HOME and --session-dir from its own working directory, so they must be
         // absolute.
         let agents_dir = std::path::absolute(agents_dir)?;
-        Ok(Self {
+        let changes = computers.controls().subscribe();
+        let supervisor = Self {
             inner: Arc::new(Inner {
                 db,
                 runtime,
@@ -391,7 +440,9 @@ impl Supervisor {
                 changes: broadcast::channel(EVENT_BUFFER).0,
                 files: tokio::sync::Mutex::default(),
             }),
-        })
+        };
+        tokio::spawn(follow_control(Arc::downgrade(&supervisor.inner), changes));
+        Ok(supervisor)
     }
 
     /// Status changes of every agent from now on.
@@ -412,6 +463,7 @@ impl Supervisor {
         request_id: &str,
         answer: InputAnswer,
         fields: BTreeMap<String, String>,
+        by: &User,
     ) -> Result<(), AnswerError> {
         let handle = lock(&self.inner.handles)
             .get(id)
@@ -429,6 +481,9 @@ impl Supervisor {
             .find(|request| request.id == request_id)
             .map(|request| request.kind)
             .ok_or(AnswerError::NotPending)?;
+        if kind == InputKind::Takeover {
+            return self.answer_takeover(&handle, request_id, answer, by);
+        }
         let (key, value) = match (kind, answer) {
             (_, InputAnswer::Cancelled) => ("cancelled", Value::Bool(true)),
             (InputKind::Confirm, InputAnswer::Confirmed(confirmed)) => {
@@ -570,6 +625,71 @@ impl Supervisor {
         aborted
     }
 
+    /// Answers a `request_takeover`: a value hands the computer back with it as a note, a dismissal
+    /// declines. Only agents a person made ask, so the computer is the agent's own.
+    fn answer_takeover(
+        &self,
+        handle: &Handle,
+        request_id: &str,
+        answer: InputAnswer,
+        by: &User,
+    ) -> Result<(), AnswerError> {
+        let controls = self.inner.computers.controls();
+        let answered = match answer {
+            InputAnswer::Confirmed(_) => return Err(AnswerError::Mismatch),
+            InputAnswer::Cancelled => controls.resolve(
+                &handle.id,
+                request_id,
+                TakeoverOutcome::Declined {
+                    by: by.name.clone(),
+                },
+            ),
+            InputAnswer::Value(note) => {
+                let note = Some(note.trim().to_owned()).filter(|note| !note.is_empty());
+                controls
+                    .finish(&handle.id, &handle.id, request_id, by, note)
+                    .map_err(|taken| AnswerError::ControlTaken(taken.0.user_name))?
+            }
+        };
+        if !answered {
+            return Err(AnswerError::NotPending);
+        }
+        handle.drop_input(request_id);
+        Ok(())
+    }
+
+    /// Shows `request` in the agent's `pending_input` and its conversation, for a tool call that
+    /// waits for a person.
+    pub(crate) fn push_input(&self, id: &str, request: &InputRequest) {
+        let handle = self.handle(id);
+        handle.update(|status| status.pending_input.push(request.clone()));
+        handle.emit(|chat| chat.ask(request));
+    }
+
+    /// Runs `register` unless the agent's run `run` (its count of ended runs) has ended, holding off
+    /// the end of the run meanwhile. `None` when it had ended.
+    pub(crate) fn during_run<T>(
+        &self,
+        id: &str,
+        run: u64,
+        register: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let handle = self.handle(id);
+        let _gate = lock(&handle.run_gate);
+        (handle.ended_runs.load(Ordering::SeqCst) == run).then(register)
+    }
+
+    /// How many of the agent's runs have ended; see [`Handle::ended_runs`].
+    #[must_use]
+    pub fn ended_runs(&self, id: &str) -> u64 {
+        self.handle(id).ended_runs.load(Ordering::SeqCst)
+    }
+
+    /// The request `request_id` waits no more.
+    pub(crate) fn drop_input(&self, id: &str, request_id: &str) {
+        self.handle(id).drop_input(request_id);
+    }
+
     /// A client is about to send as AG-UI run `run_id`, with its user message (id and text) if
     /// any. The run pi starts next takes that id.
     pub fn expect_run(&self, id: &str, run_id: &str, message: Option<(String, String)>) {
@@ -583,6 +703,11 @@ impl Supervisor {
     pub fn release_run(&self, id: &str, run_id: &str, message_id: Option<&str>) {
         self.handle(id)
             .emit(|chat| chat.release(run_id, message_id));
+    }
+
+    /// The answer resumed as `run_id` was refused: clients keep the questions still open.
+    pub fn refuse_run(&self, id: &str, run_id: &str) {
+        self.handle(id).emit(|chat| chat.refuse(run_id));
     }
 
     /// AG-UI events that bring a new subscriber up to date (after a snapshot of the conversation),
@@ -813,12 +938,17 @@ impl Supervisor {
                         id: id.to_owned(),
                         changes: self.inner.changes.clone(),
                         events: broadcast::channel(EVENT_BUFFER).0,
-                        status: Mutex::default(),
+                        status: Mutex::new(AgentStatus {
+                            control: self.inner.computers.controls().holder(id),
+                            ..AgentStatus::default()
+                        }),
                         process: Mutex::default(),
                         reload: AtomicBool::new(false),
                         questions: Mutex::default(),
                         questions_closed: AtomicBool::new(false),
                         run: tokio::sync::Mutex::default(),
+                        ended_runs: AtomicU64::new(0),
+                        run_gate: Mutex::new(()),
                     })
                 }),
         )
@@ -898,6 +1028,8 @@ async fn supervise(
                 });
                 let started = Instant::now();
                 let stop_requested = watch(&inner, &handle, &pi, &mut stop).await;
+                // Nobody waits for the takeovers this process asked for any more.
+                end_run(&inner, &handle);
                 *lock(&handle.process) = None;
                 if stop_requested {
                     stop_pi(&pi, &id).await;
@@ -1053,6 +1185,43 @@ pub async fn history(pi: &PiProcess) -> Option<Vec<Value>> {
     }
 }
 
+/// Shows who controls each computer in its agent's status, for as long as the supervisor lives.
+async fn follow_control(
+    inner: std::sync::Weak<Inner>,
+    mut changes: broadcast::Receiver<ControlChange>,
+) {
+    loop {
+        let change = match changes.recv().await {
+            Ok(change) => change,
+            Err(broadcast::error::RecvError::Lagged(missed)) => {
+                tracing::warn!(
+                    missed,
+                    "computer control changes lagged; reading every holder again"
+                );
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                let handles: Vec<Arc<Handle>> = lock(&inner.handles).values().cloned().collect();
+                for handle in handles {
+                    let control = inner.computers.controls().holder(&handle.id);
+                    handle.update(|status| status.control = control);
+                }
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        let agents = Supervisor { inner };
+        // Read again: a later change may already be queued, and the last one wins.
+        let control = agents.computers().controls().holder(&change.agent_id);
+        agents
+            .handle(&change.agent_id)
+            .update(|status| status.control = control);
+    }
+}
+
 /// Forwards events until pi exits (false) or a stop is requested (true).
 async fn watch(
     inner: &Arc<Inner>,
@@ -1066,6 +1235,8 @@ async fn watch(
             _ = &mut *stop => return true,
             event = events.recv() => match event {
                 Ok(event) if event.kind() == "agent_settled" => {
+                    // A settled run waits for nothing, so its takeovers are withdrawn (an abort).
+                    end_run(inner, handle);
                     let history = history(pi).await;
                     handle.settle(history.as_deref());
                     let agents = Supervisor { inner: Arc::clone(inner) };
@@ -1094,14 +1265,25 @@ async fn watch(
     }
 }
 
+/// A run of the agent ended: count it first, then withdraw its takeover requests. A request
+/// registered after the withdrawal sees the new count and withdraws itself.
+fn end_run(inner: &Inner, handle: &Handle) {
+    let _gate = lock(&handle.run_gate);
+    handle.ended_runs.fetch_add(1, Ordering::SeqCst);
+    inner.computers.controls().cancel_agent(&handle.id);
+}
+
 /// Answers one of the agent's own tool calls (see [`tools`]) without blocking its event stream.
 fn run_tool(inner: &Arc<Inner>, agent_id: &str, pi: &Arc<PiProcess>, call: ToolCall) {
     let agents = Supervisor {
         inner: Arc::clone(inner),
     };
+    // Read now, in event order: the call belongs to the run in progress.
+    let run = agents.ended_runs(agent_id);
     let (agent_id, pi) = (agent_id.to_owned(), Arc::clone(pi));
     tokio::spawn(async move {
-        let answer = tools::run(&agents, &agent_id, &call.payload).await;
+        let answer =
+            tools::run_call_in(&agents, &agent_id, &call.request_id, &call.payload, run).await;
         let mut response = serde_json::Map::new();
         response.insert("value".into(), Value::String(answer.to_string()));
         if let Err(error) = pi.answer_dialog(&call.request_id, response) {
@@ -1213,6 +1395,12 @@ impl Inner {
             .has(&place.root_id)
             .await
             .map_err(|e| e.to_string())?;
+        let has_screen = has_computer
+            && self
+                .computers
+                .has_screen(&place.root_id)
+                .await
+                .map_err(|e| e.to_string())?;
         let owned = [
             ("tuttofare-ask-user.ts", ASK_USER_EXTENSION, top_level),
             ("tuttofare-tools.ts", tools::EXTENSION, top_level),
@@ -1228,6 +1416,11 @@ impl Inner {
             ),
             ("tuttofare-computer.ts", computers::EXTENSION, has_computer),
             ("tuttofare-skills.ts", skills::EXTENSION, true),
+            (
+                "tuttofare-takeover.ts",
+                computers::TAKEOVER_EXTENSION,
+                top_level && has_screen,
+            ),
         ];
         for (file, source, wanted) in owned {
             let path = dir.join(file);

@@ -24,6 +24,8 @@ interface AgentPanelProps {
   onDelete: () => void
   /** Start or stop control, shared with the page header. */
   power: React.ReactNode
+  /** Opens the computer's screen. */
+  onOpenScreen: () => void
 }
 
 /** The agent's details, triggers, computer and settings: docked right of the chat, or a sheet on small screens. */
@@ -51,6 +53,7 @@ function PanelBody({
   onSaved,
   onDelete,
   power,
+  onOpenScreen,
   onClose,
 }: Omit<AgentPanelProps, 'open' | 'onOpenChange'> & { onClose: () => void }) {
   const isMobile = useIsMobile()
@@ -97,7 +100,7 @@ function PanelBody({
             </section>
 
             <section className="mt-8">
-              <AgentComputer agentId={agent.id} agentName={agent.name} />
+              <AgentComputer agentId={agent.id} onOpenScreen={onOpenScreen} />
             </section>
           </>
         )}

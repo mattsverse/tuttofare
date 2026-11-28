@@ -15,7 +15,6 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { MonitorIcon, ScreenShareIcon } from 'lucide-react'
 import { useId, useState } from 'react'
 import { toast } from 'sonner'
-import { ComputerScreen } from '@/components/ComputerScreen'
 import { Field } from '@/components/Field'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -29,7 +28,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', tim
 const onError = (error: unknown) => toast.error(problemMessage(error))
 
 /** The agent's own Linux box: give it one, wake it, put it to sleep or delete it. */
-export function AgentComputer({ agentId, agentName }: { agentId: string; agentName: string }) {
+export function AgentComputer({ agentId, onOpenScreen }: { agentId: string; onOpenScreen: () => void }) {
   const path = { path: { id: agentId } }
   const computer = useQuery({ ...getComputerOptions(path), refetchInterval: 15_000 })
   const [adding, setAdding] = useState(false)
@@ -39,7 +38,7 @@ export function AgentComputer({ agentId, agentName }: { agentId: string; agentNa
     <div className="grid gap-3">
       <h3 className="text-sm font-medium text-muted-foreground">Computer</h3>
       {computer.data?.computer ? (
-        <ComputerCard computer={computer.data.computer} agentName={agentName} onChanged={set} />
+        <ComputerCard computer={computer.data.computer} onOpenScreen={onOpenScreen} onChanged={set} />
       ) : adding ? (
         <NewComputerForm
           agentId={agentId}
@@ -72,15 +71,14 @@ export function AgentComputer({ agentId, agentName }: { agentId: string; agentNa
 
 function ComputerCard({
   computer,
-  agentName,
+  onOpenScreen,
   onChanged,
 }: {
   computer: Computer
-  agentName: string
+  onOpenScreen: () => void
   onChanged: (computer: Computer | null) => void
 }) {
   const path = { path: { id: computer.agent_id } }
-  const [watching, setWatching] = useState(false)
   const wake = useMutation({ ...wakeComputerMutation(), onSuccess: onChanged, onError })
   const sleep = useMutation({ ...sleepComputerMutation(), onSuccess: onChanged, onError })
   const update = useMutation({
@@ -115,7 +113,7 @@ function ComputerCard({
           {computer.last_error && <p className="text-xs break-words text-destructive">{computer.last_error}</p>}
         </div>
         <div className="flex flex-wrap gap-1">
-          <Button variant="outline" size="xs" disabled={busy} onClick={() => setWatching(true)}>
+          <Button variant="outline" size="xs" disabled={busy} onClick={onOpenScreen}>
             <ScreenShareIcon /> Screen
           </Button>
           {awake ? (
@@ -164,13 +162,6 @@ function ComputerCard({
           Save
         </Button>
       </form>
-      <ComputerScreen
-        agentId={computer.agent_id}
-        agentName={agentName}
-        mode={computer.screen}
-        open={watching}
-        onOpenChange={setWatching}
-      />
     </div>
   )
 }

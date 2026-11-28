@@ -1,17 +1,24 @@
 import {
+  type ComputerControl,
+  getAgentQueryKey,
   getComputerQueryKey,
   openComputerDesktop,
   problemMessage,
+  releaseComputerControl,
   type ScreenKind,
+  takeComputerControl,
   wakeComputer,
 } from '@tuttofare/api'
 import type RFB from '@novnc/novnc'
-import { useQuery } from '@tanstack/react-query'
-import { ExpandIcon, MousePointerClickIcon, RefreshCwIcon, XIcon } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ExpandIcon, HandIcon, MousePointerClickIcon, RefreshCwIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { queryClient } from '@/lib/query'
+import { useCurrentUser } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
 type Connection = { state: 'connecting' } | { state: 'connected' } | { state: 'closed'; reason: string }
@@ -24,30 +31,42 @@ function screenUrl(agentId: string) {
 
 /** While a provider's own viewer is open, wake the computer this often so it does not sleep. */
 const KEEP_AWAKE_MS = 60_000
+/** Control ends unless renewed within a minute; renew well within it. */
+const RENEW_MS = 20_000
 
-/**
- * The agent's computer screen. Docker computers stream it over VNC: it opens view-only, and "Take
- * control" sends the person's keyboard and mouse to the computer. boat.dev computers show boat's
- * own desktop viewer.
- */
-export function ComputerScreen({
-  agentId,
-  agentName,
-  mode,
-  open,
-  onOpenChange,
-}: {
+export interface ComputerScreenProps {
   agentId: string
   agentName: string
   mode: ScreenKind
+  /** Who has control now (`status.control`). */
+  control: ComputerControl | null | undefined
+  /** The agent asked for a person to take over, so handing back can carry a note. */
+  takeoverPending: boolean
   open: boolean
+  /** Take control as soon as the screen shows, as when answering the agent's request. */
+  takeOnOpen: boolean
   onOpenChange: (open: boolean) => void
-}) {
-  const View = mode === 'embed' ? EmbeddedView : ScreenView
+}
+
+/**
+ * The agent's computer screen. It opens view-only; "Take control" gives the person the keyboard and
+ * mouse until they hand it back. Docker computers stream the screen
+ * over VNC, and the server drops input from anyone without control. boat.dev computers show boat's
+ * own viewer, which this page covers until the person takes control.
+ */
+export function ComputerScreen({ open, onOpenChange, ...props }: ComputerScreenProps) {
+  const View = props.mode === 'embed' ? EmbeddedView : ScreenView
   // Bumped to reconnect: a new key mounts a fresh viewer.
   const [attempt, setAttempt] = useState(0)
+  const me = useCurrentUser()
+  const mine = props.control != null && props.control.user_id === me?.id
+  const close = (next: boolean) => {
+    // Closing the screen hands control back, so the agent does not wait for the lease to run out.
+    if (!next && mine) void releaseComputerControl({ path: { id: props.agentId }, body: {} })
+    onOpenChange(next)
+  }
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={close}>
       <SheetContent
         side="right"
         showCloseButton={false}
@@ -56,10 +75,9 @@ export function ComputerScreen({
         {open && (
           <View
             key={attempt}
-            agentId={agentId}
-            agentName={agentName}
+            {...props}
             onReconnect={() => setAttempt((value) => value + 1)}
-            onClose={() => onOpenChange(false)}
+            onClose={() => close(false)}
           />
         )}
       </SheetContent>
@@ -67,22 +85,146 @@ export function ComputerScreen({
   )
 }
 
-function ScreenView({
-  agentId,
-  agentName,
-  onReconnect,
-  onClose,
-}: {
-  agentId: string
-  agentName: string
+type ViewProps = Omit<ComputerScreenProps, 'open' | 'onOpenChange'> & {
   onReconnect: () => void
   onClose: () => void
+}
+
+/** Control of the screen for this person: whether they have it, who else does, and the actions. */
+/** `viewer` is a provider's own viewer in a frame, once it is on the page; `null` over VNC. */
+function useScreenControl(agentId: string, control: ComputerControl | null | undefined, viewer: HTMLIFrameElement | null) {
+  const me = useCurrentUser()
+  const mine = control != null && control.user_id === me?.id
+  const other = control != null && !mine ? control : null
+  const path = { path: { id: agentId } }
+  // The agent's status says who has control; its stream would bring the change a moment later.
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: getAgentQueryKey(path) })
+  // Whether this screen is still open: control taken after it closed is handed straight back.
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
+  const take = useMutation({
+    mutationFn: async () => (await takeComputerControl({ ...path, body: { active: true }, throwOnError: true })).data,
+    onSuccess: () => {
+      if (!open.current) void releaseComputerControl({ path: { id: agentId }, body: {} })
+      refresh()
+    },
+    onError: (error) => toast.error(problemMessage(error)),
+  })
+  const release = useMutation({
+    mutationFn: async (note: string) => {
+      await releaseComputerControl({ ...path, body: { note: note.trim() || null }, throwOnError: true })
+    },
+    onSuccess: refresh,
+    onError: (error) => toast.error(problemMessage(error)),
+  })
+
+  // Keep control while it is ours. Over VNC the server sees input itself. A provider's viewer in a
+  // frame hides its input from this page, so it counts as used when the pointer enters it or it
+  // gets the focus, which a person at work does now and then and a page left alone does not.
+  const used = useRef(false)
+  useEffect(() => {
+    if (!mine || !viewer) return undefined
+    const mark = () => {
+      used.current = true
+    }
+    const blur = () => {
+      if (document.activeElement === viewer) mark()
+    }
+    viewer.addEventListener('mouseenter', mark)
+    window.addEventListener('blur', blur)
+    return () => {
+      viewer.removeEventListener('mouseenter', mark)
+      window.removeEventListener('blur', blur)
+    }
+  }, [viewer, mine])
+  useEffect(() => {
+    if (!mine) return undefined
+    const timer = setInterval(() => {
+      const active = used.current && document.visibilityState === 'visible'
+      used.current = false
+      // A renewal never takes control again: after a handback or a lapse it is refused.
+      void takeComputerControl({ path: { id: agentId }, body: { active, renew: true } })
+    }, RENEW_MS)
+    return () => clearInterval(timer)
+  }, [agentId, mine])
+
+  return { mine, other, take, release }
+}
+
+function ControlActions({
+  control,
+  takeoverPending,
+}: {
+  control: ReturnType<typeof useScreenControl>
+  takeoverPending: boolean
 }) {
+  const [note, setNote] = useState('')
+  if (control.other) {
+    return (
+      <Button size="sm" variant="outline" disabled>
+        <HandIcon /> {control.other.user_name} has control
+      </Button>
+    )
+  }
+  if (!control.mine) {
+    return (
+      <Button size="sm" variant="outline" disabled={control.take.isPending} onClick={() => control.take.mutate()}>
+        <MousePointerClickIcon /> Take control
+      </Button>
+    )
+  }
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        control.release.mutate(note, { onSuccess: () => setNote('') })
+      }}
+    >
+      {takeoverPending && (
+        <Input
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          placeholder="Note for the agent"
+          aria-label="Note for the agent"
+          className="h-8 w-36 sm:w-56"
+        />
+      )}
+      <Button type="submit" size="sm" disabled={control.release.isPending}>
+        <HandIcon /> Hand back
+      </Button>
+    </form>
+  )
+}
+
+function controlStatus(control: ReturnType<typeof useScreenControl>) {
+  if (control.mine) return 'You have control: your keyboard and mouse go to the computer.'
+  if (control.other) return `${control.other.user_name} has control. You are watching.`
+  return 'Watching. Take control to use the keyboard and mouse.'
+}
+
+/** Takes control once, when the screen first shows, if asked to and nobody has it. */
+function useTakeOnOpen(take: boolean, ready: boolean, control: ReturnType<typeof useScreenControl>) {
+  const done = useRef(false)
+  useEffect(() => {
+    if (!take || !ready || done.current) return
+    done.current = true
+    if (!control.mine && !control.other) control.take.mutate()
+  }, [take, ready, control])
+}
+
+function ScreenView({ agentId, agentName, control: holder, takeoverPending, takeOnOpen, onReconnect, onClose }: ViewProps) {
   const frame = useRef<HTMLDivElement>(null)
   const screen = useRef<HTMLDivElement>(null)
   const rfb = useRef<RFB | null>(null)
   const [connection, setConnection] = useState<Connection>({ state: 'connecting' })
-  const [control, setControl] = useState(false)
+  const control = useScreenControl(agentId, holder, null)
+  useTakeOnOpen(takeOnOpen, connection.state === 'connected', control)
 
   useEffect(() => {
     const target = screen.current
@@ -104,7 +246,6 @@ function ScreenView({
       })
       client.addEventListener('disconnect', () => {
         rfb.current = null
-        setControl(false)
         setConnection({
           state: 'closed',
           reason: connected
@@ -125,36 +266,29 @@ function ScreenView({
     }
   }, [agentId])
 
+  // The server drops input from anyone without control; the viewer stops sending it too.
+  const mine = control.mine && connection.state === 'connected'
   useEffect(() => {
     if (!rfb.current) return
-    rfb.current.viewOnly = !control
-    if (control) rfb.current.focus()
-  }, [control])
+    rfb.current.viewOnly = !mine
+    if (mine) rfb.current.focus()
+  }, [mine])
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
         <div className="min-w-0 flex-1">
           <SheetTitle className="truncate text-sm font-medium">{agentName}’s computer</SheetTitle>
-          <p className="text-xs text-muted-foreground">
+          <p className="truncate text-xs text-muted-foreground">
             {connection.state === 'connecting'
               ? 'Connecting…'
               : connection.state === 'connected'
-                ? control
-                  ? 'You have control: your keyboard and mouse go to the computer.'
-                  : 'Watching. Take control to use the keyboard and mouse.'
+                ? controlStatus(control)
                 : 'Disconnected'}
           </p>
         </div>
         {connection.state === 'connected' && (
-          <Button
-            size="sm"
-            variant={control ? 'default' : 'outline'}
-            onClick={() => setControl((value) => !value)}
-            aria-pressed={control}
-          >
-            <MousePointerClickIcon /> {control ? 'Release control' : 'Take control'}
-          </Button>
+          <ControlActions control={control} takeoverPending={takeoverPending} />
         )}
         {connection.state === 'closed' && (
           <Button size="sm" variant="outline" onClick={onReconnect}>
@@ -177,10 +311,7 @@ function ScreenView({
       </div>
       <div
         ref={frame}
-        className={cn(
-          'relative min-h-0 flex-1 bg-neutral-950',
-          control && 'outline-2 -outline-offset-2 outline-primary',
-        )}
+        className={cn('relative min-h-0 flex-1 bg-neutral-950', mine && 'outline-2 -outline-offset-2 outline-primary')}
       >
         <div ref={screen} className="absolute inset-0" />
         {connection.state !== 'connected' && (
@@ -194,18 +325,11 @@ function ScreenView({
 }
 
 /** The provider's own viewer in a frame, at a short-lived URL the server asks for on each open. */
-function EmbeddedView({
-  agentId,
-  agentName,
-  onReconnect,
-  onClose,
-}: {
-  agentId: string
-  agentName: string
-  onReconnect: () => void
-  onClose: () => void
-}) {
+function EmbeddedView({ agentId, agentName, control: holder, takeoverPending, takeOnOpen, onReconnect, onClose }: ViewProps) {
   const frame = useRef<HTMLDivElement>(null)
+  // State rather than a ref: the frame appears only once its URL arrives, and control follows it.
+  const [viewer, setViewer] = useState<HTMLIFrameElement | null>(null)
+  const control = useScreenControl(agentId, holder, viewer)
   // The URL carries a token that works once: never cache or refetch it.
   const desktop = useQuery({
     queryKey: ['computer-desktop', agentId],
@@ -216,6 +340,7 @@ function EmbeddedView({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
+  useTakeOnOpen(takeOnOpen, desktop.data != null, control)
 
   useEffect(() => {
     // Opening the desktop wakes the computer.
@@ -228,19 +353,23 @@ function EmbeddedView({
     return () => clearInterval(timer)
   }, [agentId])
 
+  // Without control, keystrokes must not keep reaching the viewer.
+  const { mine } = control
+  useEffect(() => {
+    if (!mine && viewer && document.activeElement === viewer) viewer.blur()
+    if (mine) viewer?.focus()
+  }, [mine, viewer])
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
         <div className="min-w-0 flex-1">
           <SheetTitle className="truncate text-sm font-medium">{agentName}’s computer</SheetTitle>
-          <p className="text-xs text-muted-foreground">
-            {desktop.isPending
-              ? 'Connecting…'
-              : desktop.isError
-                ? 'Disconnected'
-                : 'boat.dev desktop. Your keyboard and mouse go to the computer.'}
+          <p className="truncate text-xs text-muted-foreground">
+            {desktop.isPending ? 'Connecting…' : desktop.isError ? 'Disconnected' : controlStatus(control)}
           </p>
         </div>
+        {desktop.data && <ControlActions control={control} takeoverPending={takeoverPending} />}
         {!desktop.isPending && (
           <Button size="sm" variant="outline" onClick={onReconnect}>
             <RefreshCwIcon /> Reconnect
@@ -260,18 +389,25 @@ function EmbeddedView({
           <XIcon />
         </Button>
       </div>
-      <div ref={frame} className="relative min-h-0 flex-1 bg-neutral-950">
+      <div ref={frame} className={cn('relative min-h-0 flex-1 bg-neutral-950', mine && 'outline-2 -outline-offset-2 outline-primary')}>
         {desktop.data ? (
-          // The viewer is on the provider's own origin, so the same-origin policy already keeps it
-          // away from this page; a sandbox would only break its requests to its own host.
-          // oxlint-disable-next-line react/iframe-missing-sandbox, react-doctor/iframe-missing-sandbox
-          <iframe
-            src={desktop.data}
-            title={`${agentName}’s computer`}
-            allow="autoplay; fullscreen; clipboard-read; clipboard-write"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 size-full border-0"
-          />
+          <>
+            {/* The viewer is on the provider's own origin, so the same-origin policy already keeps it
+                away from this page; a sandbox would only break its requests to its own host. */}
+            {/* oxlint-disable-next-line react/iframe-missing-sandbox, react-doctor/iframe-missing-sandbox */}
+            <iframe
+              ref={setViewer}
+              src={desktop.data}
+              title={`${agentName}’s computer`}
+              allow="autoplay; fullscreen; clipboard-read; clipboard-write"
+              referrerPolicy="no-referrer"
+              tabIndex={mine ? 0 : -1}
+              className="absolute inset-0 size-full border-0"
+            />
+            {/* boat's viewer has no view-only mode: this cover keeps clicks and keys away from it
+                until the person takes control. It guards against slips, not against members. */}
+            {!mine && <div aria-hidden className="absolute inset-0 cursor-not-allowed" />}
+          </>
         ) : (
           <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-neutral-300">
             {desktop.isError

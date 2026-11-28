@@ -38,6 +38,16 @@ class ChunkQueue implements AsyncIterable<StreamChunk> {
   }
 }
 
+/**
+ * Whether answering a question failed. An answer to a question that was answered elsewhere or
+ * expired did what was wanted: the agent has moved on. Any other refusal, such as someone else
+ * having control of the computer, leaves the question open.
+ */
+export function answerFailed(error: unknown): boolean {
+  if (error == null) return false
+  return !(isProblem(error) && error.code === 'input_not_pending')
+}
+
 function userText(message: UIMessage | undefined): string {
   if (!message || message.role !== 'user') return ''
   return message.parts.map((part) => (part.type === 'text' ? part.content : '')).join('')
@@ -81,8 +91,7 @@ export function agentConnection(agentId: string): SubscribeConnectionAdapter {
             path: { id: agentId, request_id: item.interruptId },
             body: { ...payload, run_id: run.runId },
           })
-          // Answered elsewhere or expired: the agent has moved on, which is what was wanted.
-          if (error && !(isProblem(error) && error.status === 409)) throw new Error(problemMessage(error))
+          if (answerFailed(error)) throw new Error(problemMessage(error))
         }
         return
       }

@@ -17,7 +17,9 @@ export const zAgentSkills = z.object({
 
 /**
  * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
- * `confirmed` for `confirm`, or neither to dismiss the question.
+ * `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
+ * note for the agent, may be empty) once done, which also hands back control, or neither to
+ * decline.
  */
 export const zAnswerInputRequest = z.object({
     confirmed: z.nullish(z.boolean()),
@@ -65,6 +67,15 @@ export const zBuiltinProviderSettings = z.object({
  */
 export const zClearSubagentsResponse = z.object({
     deleted: z.int().check(z.gte(0))
+});
+
+/**
+ * The person in control of a computer's screen.
+ */
+export const zComputerControl = z.object({
+    since: z.int(),
+    user_id: z.string(),
+    user_name: z.string()
 });
 
 export const zComputerDesktop = z.object({
@@ -271,7 +282,8 @@ export const zInputKind = z.enum([
     'select',
     'confirm',
     'input',
-    'editor'
+    'editor',
+    'takeover'
 ]);
 
 /**
@@ -381,6 +393,10 @@ export const zPutSecretSourceRequest = z.object({
     site_url: z.optional(z.string())
 });
 
+export const zReleaseControlRequest = z.object({
+    note: z.nullish(z.string())
+});
+
 export const zRole = z.enum(['admin', 'member']);
 
 /**
@@ -395,6 +411,7 @@ export const zRunState = z.enum([
 
 export const zAgentStatus = z.object({
     busy: z.boolean(),
+    control: z.nullish(zComputerControl),
     last_error: z.nullish(z.string()),
     pending_input: z.array(zInputRequest),
     restarts: z.int().check(z.gte(0), z.maximum(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' })),
@@ -628,6 +645,11 @@ export const zStartComputerProviderSignInResponse = z.object({
 
 export const zStartSignInResponse = z.object({
     authorization_url: z.string()
+});
+
+export const zTakeControlRequest = z.object({
+    active: z.nullish(z.boolean()),
+    renew: z.nullish(z.boolean())
 });
 
 /**
@@ -908,6 +930,22 @@ export const zCreateComputerPath = z.object({
 });
 
 export const zCreateComputerResponse = zComputer;
+
+export const zTakeComputerControlBody = zTakeControlRequest;
+
+export const zTakeComputerControlPath = z.object({
+    id: z.string()
+});
+
+export const zTakeComputerControlResponse = zComputerControl;
+
+export const zReleaseComputerControlBody = zReleaseControlRequest;
+
+export const zReleaseComputerControlPath = z.object({
+    id: z.string()
+});
+
+export const zReleaseComputerControlResponse = z.void();
 
 export const zOpenComputerDesktopPath = z.object({
     id: z.string()
