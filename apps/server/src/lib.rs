@@ -11,6 +11,7 @@ pub mod openapi;
 pub mod providers;
 pub mod runtime;
 pub mod secrets;
+pub mod skills;
 pub mod spaces;
 pub mod static_assets;
 pub mod time;

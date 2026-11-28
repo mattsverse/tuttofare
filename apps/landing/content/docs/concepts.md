@@ -42,6 +42,13 @@ An MCP server an owner adds to the space once. Members switch it on per agent. T
 through Tuttofare, which adds the credentials, so the agent never holds them.
 [More on connectors](/docs/connectors).
 
+## Skill
+
+Instructions for a kind of task, kept in the space's library. Members switch skills on per agent, and agents
+save skills of their own as they learn, once a person approves. An agent reads a skill only when a task calls
+for it, and asks before it does unless the skill is always allowed.
+[More on skills](/docs/skills).
+
 ## Trigger
 
 Something that messages an agent without a person: a **schedule** (cron), a **webhook** (a secret URL), or

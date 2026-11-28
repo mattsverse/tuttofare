@@ -14,6 +14,7 @@ import {
   ChevronRightIcon,
   CircleSlashIcon,
   MessageCircleIcon,
+  MessageCircleQuestionIcon,
   SquareIcon,
   TriangleAlertIcon,
 } from 'lucide-react'
@@ -88,6 +89,8 @@ export function SubagentsTray({ agent }: { agent: Agent }) {
   const phases = list.map(phaseOf)
   const activeAgents = list.filter((_, index) => phases[index] === 'working' || phases[index] === 'starting')
   const active = activeAgents.length
+  // Sub-agents ask in their own conversation, such as before using a skill.
+  const asking = list.filter((child) => child.status.pending_input.length > 0).length
   // What "Clear finished" deletes: the server keeps the ones still on their task.
   const finished = list.filter((child) => child.subtask?.state !== 'working' && !child.status.busy).length
 
@@ -107,6 +110,12 @@ export function SubagentsTray({ agent }: { agent: Agent }) {
           <span className="truncate text-muted-foreground">
             {active > 0 ? `${active} working` : 'none working'} · {list.length} in all
           </span>
+          {asking > 0 && (
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+              <MessageCircleQuestionIcon className="size-3.5" />
+              {asking === 1 ? '1 needs your input' : `${asking} need your input`}
+            </span>
+          )}
           <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
         </CollapsibleTrigger>
         {finished > 0 && (
@@ -139,7 +148,17 @@ export function SubagentsTray({ agent }: { agent: Agent }) {
                     <span className="hidden truncate text-xs text-muted-foreground sm:inline">{child.subtask.task}</span>
                   )}
                 </SpaceLink>
-                <PhaseBadge phase={phase} />
+                {child.status.pending_input.length > 0 ? (
+                  <SpaceLink
+                    to={`/agents/${child.id}`}
+                    className="inline-flex shrink-0 items-center gap-1 text-xs text-amber-600 dark:text-amber-400"
+                  >
+                    <MessageCircleQuestionIcon className="size-3.5" />
+                    Needs your input
+                  </SpaceLink>
+                ) : (
+                  <PhaseBadge phase={phase} />
+                )}
                 {running && (phase === 'working' || phase === 'starting') && (
                   <Button
                     variant="ghost"

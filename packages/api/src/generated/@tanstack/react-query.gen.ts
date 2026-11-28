@@ -4,8 +4,8 @@
 import { type DefaultError, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { abortAgent, acceptInvite, answerInput, checkConnector, clearSubagents, completeSetup, computerProviderOAuthCallback, computerScreen, connectComputerProvider, connectorOAuthCallback, connectorOAuthClient, createAgent, createComputer, createConnector, createCustomProvider, createSpace, createSpaceInvite, createTrigger, deleteAgent, deleteComputer, deleteConnector, deleteCustomProvider, deleteSecret, deleteSpace, deleteTrigger, disconnectComputerProvider, getAgent, getAgentConnectors, getComputer, getHealth, getMe, getSetupStatus, getSpace, installConnector, listAgents, listComputerProviders, listConnectorCatalog, listConnectors, listCustomProviders, listMessages, listProviders, listSecrets, listSessions, listSpaceInvites, listSpaceMembers, listSpaces, listSubagents, listTriggers, login, logout, openComputerDesktop, type Options, previewInvite, probeModels, putSecret, receiveWebhook, removeSpaceMember, revokeSession, revokeSpaceInvite, rotateWebhookToken, runTrigger, sendMessage, setAgentConnectors, setDefaultComputerProvider, signOutConnector, signUp, sleepComputer, startAgent, startComputerProviderSignIn, startConnectorSignIn, stopAgent, updateAgent, updateComputer, updateConnector, updateCustomProvider, updateSpace, updateSpaceMember, updateTrigger, wakeComputer } from '../sdk.gen';
-import type { AbortAgentData, AbortAgentError, AbortAgentResponse, AcceptInviteData, AcceptInviteError, AcceptInviteResponse, AnswerInputData, AnswerInputError, AnswerInputResponse, CheckConnectorData, CheckConnectorError, CheckConnectorResponse2, ClearSubagentsData, ClearSubagentsError, ClearSubagentsResponse2, CompleteSetupData, CompleteSetupError, CompleteSetupResponse, ComputerProviderOAuthCallbackData, ComputerScreenData, ComputerScreenError, ConnectComputerProviderData, ConnectComputerProviderError, ConnectComputerProviderResponse, ConnectorOAuthCallbackData, ConnectorOAuthClientData, ConnectorOAuthClientResponse, CreateAgentData, CreateAgentError, CreateAgentResponse, CreateComputerData, CreateComputerError, CreateComputerResponse, CreateConnectorData, CreateConnectorError, CreateConnectorResponse, CreateCustomProviderData, CreateCustomProviderError, CreateCustomProviderResponse, CreateSpaceData, CreateSpaceError, CreateSpaceInviteData, CreateSpaceInviteError, CreateSpaceInviteResponse, CreateSpaceResponse, CreateTriggerData, CreateTriggerError, CreateTriggerResponse, DeleteAgentData, DeleteAgentError, DeleteAgentResponse, DeleteComputerData, DeleteComputerError, DeleteComputerResponse, DeleteConnectorData, DeleteConnectorError, DeleteConnectorResponse, DeleteCustomProviderData, DeleteCustomProviderError, DeleteCustomProviderResponse, DeleteSecretData, DeleteSecretError, DeleteSecretResponse, DeleteSpaceData, DeleteSpaceError, DeleteSpaceResponse, DeleteTriggerData, DeleteTriggerError, DeleteTriggerResponse, DisconnectComputerProviderData, DisconnectComputerProviderError, DisconnectComputerProviderResponse, GetAgentConnectorsData, GetAgentConnectorsError, GetAgentConnectorsResponse, GetAgentData, GetAgentError, GetAgentResponse, GetComputerData, GetComputerError, GetComputerResponse, GetHealthData, GetHealthResponse, GetMeData, GetMeError, GetMeResponse, GetSetupStatusData, GetSetupStatusResponse, GetSpaceData, GetSpaceError, GetSpaceResponse, InstallConnectorData, InstallConnectorError, InstallConnectorResponse, ListAgentsData, ListAgentsError, ListAgentsResponse, ListComputerProvidersData, ListComputerProvidersError, ListComputerProvidersResponse, ListConnectorCatalogData, ListConnectorCatalogError, ListConnectorCatalogResponse, ListConnectorsData, ListConnectorsError, ListConnectorsResponse, ListCustomProvidersData, ListCustomProvidersError, ListCustomProvidersResponse, ListMessagesData, ListMessagesError, ListMessagesResponse, ListProvidersData, ListProvidersError, ListProvidersResponse, ListSecretsData, ListSecretsError, ListSecretsResponse, ListSessionsData, ListSessionsResponse, ListSpaceInvitesData, ListSpaceInvitesError, ListSpaceInvitesResponse, ListSpaceMembersData, ListSpaceMembersError, ListSpaceMembersResponse, ListSpacesData, ListSpacesResponse, ListSubagentsData, ListSubagentsError, ListSubagentsResponse, ListTriggersData, ListTriggersError, ListTriggersResponse, LoginData, LoginError, LoginResponse, LogoutData, LogoutResponse, OpenComputerDesktopData, OpenComputerDesktopError, OpenComputerDesktopResponse, PreviewInviteData, PreviewInviteError, PreviewInviteResponse, ProbeModelsData, ProbeModelsError, ProbeModelsResponse2, PutSecretData, PutSecretError, PutSecretResponse, ReceiveWebhookData, ReceiveWebhookError, ReceiveWebhookResponse, RemoveSpaceMemberData, RemoveSpaceMemberError, RemoveSpaceMemberResponse, RevokeSessionData, RevokeSessionError, RevokeSessionResponse, RevokeSpaceInviteData, RevokeSpaceInviteError, RevokeSpaceInviteResponse, RotateWebhookTokenData, RotateWebhookTokenError, RotateWebhookTokenResponse, RunTriggerData, RunTriggerError, RunTriggerResponse, SendMessageData, SendMessageError, SendMessageResponse2, SetAgentConnectorsData, SetAgentConnectorsError, SetAgentConnectorsResponse, SetDefaultComputerProviderData, SetDefaultComputerProviderError, SetDefaultComputerProviderResponse, SignOutConnectorData, SignOutConnectorError, SignOutConnectorResponse, SignUpData, SignUpError, SignUpResponse, SleepComputerData, SleepComputerError, SleepComputerResponse, StartAgentData, StartAgentError, StartAgentResponse, StartComputerProviderSignInData, StartComputerProviderSignInError, StartComputerProviderSignInResponse2, StartConnectorSignInData, StartConnectorSignInError, StartConnectorSignInResponse, StopAgentData, StopAgentError, StopAgentResponse, UpdateAgentData, UpdateAgentError, UpdateAgentResponse, UpdateComputerData, UpdateComputerError, UpdateComputerResponse, UpdateConnectorData, UpdateConnectorError, UpdateConnectorResponse, UpdateCustomProviderData, UpdateCustomProviderError, UpdateCustomProviderResponse, UpdateSpaceData, UpdateSpaceError, UpdateSpaceMemberData, UpdateSpaceMemberError, UpdateSpaceMemberResponse, UpdateSpaceResponse, UpdateTriggerData, UpdateTriggerError, UpdateTriggerResponse, WakeComputerData, WakeComputerError, WakeComputerResponse } from '../types.gen';
+import { abortAgent, acceptInvite, answerInput, checkConnector, clearSubagents, completeSetup, computerProviderOAuthCallback, computerScreen, connectComputerProvider, connectorOAuthCallback, connectorOAuthClient, createAgent, createComputer, createConnector, createCustomProvider, createSkill, createSpace, createSpaceInvite, createTrigger, deleteAgent, deleteComputer, deleteConnector, deleteCustomProvider, deleteSecret, deleteSkill, deleteSpace, deleteTrigger, disconnectComputerProvider, getAgent, getAgentConnectors, getAgentSkills, getComputer, getHealth, getMe, getSetupStatus, getSpace, installConnector, listAgents, listComputerProviders, listConnectorCatalog, listConnectors, listCustomProviders, listMessages, listProviders, listSecrets, listSessions, listSkills, listSpaceInvites, listSpaceMembers, listSpaces, listSubagents, listTriggers, login, logout, openComputerDesktop, type Options, previewInvite, probeModels, putSecret, receiveWebhook, removeSpaceMember, revokeSession, revokeSpaceInvite, rotateWebhookToken, runTrigger, sendMessage, setAgentConnectors, setAgentSkills, setDefaultComputerProvider, signOutConnector, signUp, sleepComputer, startAgent, startComputerProviderSignIn, startConnectorSignIn, stopAgent, updateAgent, updateComputer, updateConnector, updateCustomProvider, updateSkill, updateSpace, updateSpaceMember, updateTrigger, wakeComputer } from '../sdk.gen';
+import type { AbortAgentData, AbortAgentError, AbortAgentResponse, AcceptInviteData, AcceptInviteError, AcceptInviteResponse, AnswerInputData, AnswerInputError, AnswerInputResponse, CheckConnectorData, CheckConnectorError, CheckConnectorResponse2, ClearSubagentsData, ClearSubagentsError, ClearSubagentsResponse2, CompleteSetupData, CompleteSetupError, CompleteSetupResponse, ComputerProviderOAuthCallbackData, ComputerScreenData, ComputerScreenError, ConnectComputerProviderData, ConnectComputerProviderError, ConnectComputerProviderResponse, ConnectorOAuthCallbackData, ConnectorOAuthClientData, ConnectorOAuthClientResponse, CreateAgentData, CreateAgentError, CreateAgentResponse, CreateComputerData, CreateComputerError, CreateComputerResponse, CreateConnectorData, CreateConnectorError, CreateConnectorResponse, CreateCustomProviderData, CreateCustomProviderError, CreateCustomProviderResponse, CreateSkillData, CreateSkillError, CreateSkillResponse, CreateSpaceData, CreateSpaceError, CreateSpaceInviteData, CreateSpaceInviteError, CreateSpaceInviteResponse, CreateSpaceResponse, CreateTriggerData, CreateTriggerError, CreateTriggerResponse, DeleteAgentData, DeleteAgentError, DeleteAgentResponse, DeleteComputerData, DeleteComputerError, DeleteComputerResponse, DeleteConnectorData, DeleteConnectorError, DeleteConnectorResponse, DeleteCustomProviderData, DeleteCustomProviderError, DeleteCustomProviderResponse, DeleteSecretData, DeleteSecretError, DeleteSecretResponse, DeleteSkillData, DeleteSkillError, DeleteSkillResponse, DeleteSpaceData, DeleteSpaceError, DeleteSpaceResponse, DeleteTriggerData, DeleteTriggerError, DeleteTriggerResponse, DisconnectComputerProviderData, DisconnectComputerProviderError, DisconnectComputerProviderResponse, GetAgentConnectorsData, GetAgentConnectorsError, GetAgentConnectorsResponse, GetAgentData, GetAgentError, GetAgentResponse, GetAgentSkillsData, GetAgentSkillsError, GetAgentSkillsResponse, GetComputerData, GetComputerError, GetComputerResponse, GetHealthData, GetHealthResponse, GetMeData, GetMeError, GetMeResponse, GetSetupStatusData, GetSetupStatusResponse, GetSpaceData, GetSpaceError, GetSpaceResponse, InstallConnectorData, InstallConnectorError, InstallConnectorResponse, ListAgentsData, ListAgentsError, ListAgentsResponse, ListComputerProvidersData, ListComputerProvidersError, ListComputerProvidersResponse, ListConnectorCatalogData, ListConnectorCatalogError, ListConnectorCatalogResponse, ListConnectorsData, ListConnectorsError, ListConnectorsResponse, ListCustomProvidersData, ListCustomProvidersError, ListCustomProvidersResponse, ListMessagesData, ListMessagesError, ListMessagesResponse, ListProvidersData, ListProvidersError, ListProvidersResponse, ListSecretsData, ListSecretsError, ListSecretsResponse, ListSessionsData, ListSessionsResponse, ListSkillsData, ListSkillsError, ListSkillsResponse, ListSpaceInvitesData, ListSpaceInvitesError, ListSpaceInvitesResponse, ListSpaceMembersData, ListSpaceMembersError, ListSpaceMembersResponse, ListSpacesData, ListSpacesResponse, ListSubagentsData, ListSubagentsError, ListSubagentsResponse, ListTriggersData, ListTriggersError, ListTriggersResponse, LoginData, LoginError, LoginResponse, LogoutData, LogoutResponse, OpenComputerDesktopData, OpenComputerDesktopError, OpenComputerDesktopResponse, PreviewInviteData, PreviewInviteError, PreviewInviteResponse, ProbeModelsData, ProbeModelsError, ProbeModelsResponse2, PutSecretData, PutSecretError, PutSecretResponse, ReceiveWebhookData, ReceiveWebhookError, ReceiveWebhookResponse, RemoveSpaceMemberData, RemoveSpaceMemberError, RemoveSpaceMemberResponse, RevokeSessionData, RevokeSessionError, RevokeSessionResponse, RevokeSpaceInviteData, RevokeSpaceInviteError, RevokeSpaceInviteResponse, RotateWebhookTokenData, RotateWebhookTokenError, RotateWebhookTokenResponse, RunTriggerData, RunTriggerError, RunTriggerResponse, SendMessageData, SendMessageError, SendMessageResponse2, SetAgentConnectorsData, SetAgentConnectorsError, SetAgentConnectorsResponse, SetAgentSkillsData, SetAgentSkillsError, SetAgentSkillsResponse, SetDefaultComputerProviderData, SetDefaultComputerProviderError, SetDefaultComputerProviderResponse, SignOutConnectorData, SignOutConnectorError, SignOutConnectorResponse, SignUpData, SignUpError, SignUpResponse, SleepComputerData, SleepComputerError, SleepComputerResponse, StartAgentData, StartAgentError, StartAgentResponse, StartComputerProviderSignInData, StartComputerProviderSignInError, StartComputerProviderSignInResponse2, StartConnectorSignInData, StartConnectorSignInError, StartConnectorSignInResponse, StopAgentData, StopAgentError, StopAgentResponse, UpdateAgentData, UpdateAgentError, UpdateAgentResponse, UpdateComputerData, UpdateComputerError, UpdateComputerResponse, UpdateConnectorData, UpdateConnectorError, UpdateConnectorResponse, UpdateCustomProviderData, UpdateCustomProviderError, UpdateCustomProviderResponse, UpdateSkillData, UpdateSkillError, UpdateSkillResponse, UpdateSpaceData, UpdateSpaceError, UpdateSpaceMemberData, UpdateSpaceMemberError, UpdateSpaceMemberResponse, UpdateSpaceResponse, UpdateTriggerData, UpdateTriggerError, UpdateTriggerResponse, WakeComputerData, WakeComputerError, WakeComputerResponse } from '../types.gen';
 
 /**
  * Stops an agent and deletes it with its files, conversation history, computer and sub-agents.
@@ -333,6 +333,42 @@ export const sendMessageMutation = (options?: Partial<Options<SendMessageData>>)
     const mutationOptions: UseMutationOptions<SendMessageResponse2, SendMessageError, Options<SendMessageData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await sendMessage({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const getAgentSkillsQueryKey = (options: Options<GetAgentSkillsData>) => createQueryKey('getAgentSkills', options);
+
+/**
+ * The skills an agent uses.
+ */
+export const getAgentSkillsOptions = (options: Options<GetAgentSkillsData>) => queryOptions<GetAgentSkillsResponse, GetAgentSkillsError, GetAgentSkillsResponse, ReturnType<typeof getAgentSkillsQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getAgentSkills({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getAgentSkillsQueryKey(options)
+});
+
+/**
+ * Chooses the skills an agent uses. A running agent picks them up without restarting, after its
+ * current work.
+ */
+export const setAgentSkillsMutation = (options?: Partial<Options<SetAgentSkillsData>>): UseMutationOptions<SetAgentSkillsResponse, SetAgentSkillsError, Options<SetAgentSkillsData>> => {
+    const mutationOptions: UseMutationOptions<SetAgentSkillsResponse, SetAgentSkillsError, Options<SetAgentSkillsData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await setAgentSkills({
                 ...options,
                 ...fnOptions,
                 throwOnError: true
@@ -854,6 +890,41 @@ export const previewInviteOptions = (options: Options<PreviewInviteData>) => que
     queryKey: previewInviteQueryKey(options)
 });
 
+/**
+ * Deletes a skill. Agents that used it stop seeing it.
+ */
+export const deleteSkillMutation = (options?: Partial<Options<DeleteSkillData>>): UseMutationOptions<DeleteSkillResponse, DeleteSkillError, Options<DeleteSkillData>> => {
+    const mutationOptions: UseMutationOptions<DeleteSkillResponse, DeleteSkillError, Options<DeleteSkillData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await deleteSkill({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
+ * Changes a skill. Agents that use it see the change at once, or after their current work.
+ * Agents ask a person before each use of a skill unless it is always allowed.
+ */
+export const updateSkillMutation = (options?: Partial<Options<UpdateSkillData>>): UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> => {
+    const mutationOptions: UseMutationOptions<UpdateSkillResponse, UpdateSkillError, Options<UpdateSkillData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await updateSkill({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
 export const listSpacesQueryKey = (options?: Options<ListSpacesData>) => createQueryKey('listSpaces', options);
 
 /**
@@ -1342,6 +1413,41 @@ export const putSecretMutation = (options?: Partial<Options<PutSecretData>>): Us
     const mutationOptions: UseMutationOptions<PutSecretResponse, PutSecretError, Options<PutSecretData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await putSecret({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const listSkillsQueryKey = (options: Options<ListSkillsData>) => createQueryKey('listSkills', options);
+
+/**
+ * The space's skills.
+ */
+export const listSkillsOptions = (options: Options<ListSkillsData>) => queryOptions<ListSkillsResponse, ListSkillsError, ListSkillsResponse, ReturnType<typeof listSkillsQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await listSkills({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: listSkillsQueryKey(options)
+});
+
+/**
+ * Adds a skill to the space. Turn it on for agents with `setAgentSkills`.
+ */
+export const createSkillMutation = (options?: Partial<Options<CreateSkillData>>): UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> => {
+    const mutationOptions: UseMutationOptions<CreateSkillResponse, CreateSkillError, Options<CreateSkillData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await createSkill({
                 ...options,
                 ...fnOptions,
                 throwOnError: true

@@ -4,6 +4,8 @@
 # the run settles once the answer arrives. "slow" starts a run that never settles, so the agent stays
 # busy until it is stopped. "describe" and "schedule" call Tuttofare's agent tools,
 # which arrive as an editor dialog the server answers itself; answers are logged to $HOME/answers.
+# "save-skill" calls save_skill the same way. Extension commands ("/…") are logged to
+# $HOME/commands and handled without a run, as pi does.
 #
 # get_messages returns a fixed user message, then fake pi's last reply when it has one.
 #
@@ -23,6 +25,13 @@ while IFS= read -r line; do
   message=$(printf '%s' "$line" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p' | tr -d '\\')
   case "$type" in
     prompt)
+      case "$message" in
+        /*)
+          printf '%s\n' "$message" >> "$HOME/commands"
+          printf '{"id":"%s","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id"
+          continue
+          ;;
+      esac
       printf '%s\n' "$line" >> "$HOME/prompts"
       if [ "$message" = "crash" ]; then
         echo "fake pi crashing" >&2
@@ -44,6 +53,10 @@ while IFS= read -r line; do
       fi
       if [ "$message" = "schedule" ]; then
         printf '{"type":"extension_ui_request","id":"tool-2","method":"editor","title":"tuttofare:tool","prefill":"{\\"tool\\":\\"create_schedule\\",\\"params\\":{\\"name\\":\\"Digest\\",\\"message\\":\\"Summarize the news\\",\\"schedule\\":\\"0 9 * * Mon-Fri\\",\\"timezone\\":\\"Europe/Rome\\"}}"}\n'
+        continue
+      fi
+      if [ "$message" = "save-skill" ]; then
+        printf '{"type":"extension_ui_request","id":"tool-3","method":"editor","title":"tuttofare:tool","prefill":"{\\"tool\\":\\"save_skill\\",\\"params\\":{\\"name\\":\\"weather-report\\",\\"description\\":\\"Write the weather report. Use when asked about the weather.\\",\\"body\\":\\"Check the forecast, then write three lines.\\"}}"}\n'
         continue
       fi
       printf '{"type":"message_start","message":{"role":"assistant"}}\n'

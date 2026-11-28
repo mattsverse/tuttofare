@@ -1,5 +1,5 @@
-//! Tools an agent uses to manage itself (its description, its avatar, its schedules and watches),
-//! to use its computer and to message the other agents of its space.
+//! Tools an agent uses to manage itself (its description, its avatar, its schedules, watches and
+//! skills), to use its computer and to message the other agents of its space.
 //!
 //! The pi extension in `tools.ts` reaches them over pi's dialog protocol, so it needs no network
 //! access or credentials: each call opens an `editor` dialog titled [`CALL_TITLE`] whose `prefill`
@@ -17,6 +17,7 @@ use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, Supervisor};
 use crate::computers::Computers;
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
+use crate::skills::{self, Author, SkillFields};
 use crate::triggers::{
     self, CreateTriggerRequest, Delivery, Scheduler, Trigger, TriggerKind, UpdateTriggerRequest,
     Watch, WatchSource,
@@ -108,6 +109,19 @@ enum Call {
         content: String,
     },
     ComputerSleep {},
+    ListSkills {},
+    SaveSkill {
+        name: String,
+        description: String,
+        body: String,
+    },
+    DeleteSkill {
+        name: String,
+    },
+    /// From the skills extension, before pi loads a skill: may the agent use it?
+    RequestSkillUse {
+        name: String,
+    },
     ListAgents {},
     SendMessage {
         to: String,
@@ -147,7 +161,8 @@ impl Call {
             Self::ComputerRun { .. }
             | Self::ComputerReadFile { .. }
             | Self::ComputerWriteFile { .. }
-            | Self::ComputerSleep {} => Audience::Everyone,
+            | Self::ComputerSleep {}
+            | Self::RequestSkillUse { .. } => Audience::Everyone,
             Self::SpawnSubagent(_)
             | Self::ListSubagents {}
             | Self::MessageSubagent { .. }
@@ -382,6 +397,10 @@ async fn dispatch(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<
             ))
         }
         Call::SendMessage { to, message } => send_message(agents, &agent, &to, &message).await,
+        call @ (Call::ListSkills {}
+        | Call::SaveSkill { .. }
+        | Call::DeleteSkill { .. }
+        | Call::RequestSkillUse { .. }) => dispatch_skill(agents, &agent, call).await,
         call @ (Call::SpawnSubagent(_)
         | Call::ListSubagents {}
         | Call::MessageSubagent { .. }
@@ -418,6 +437,181 @@ async fn dispatch_computer(
         }
         _ => Err(ApiError::internal("not a computer tool")),
     }
+}
+
+/// Choices on the question before an agent saves or deletes a skill.
+const APPROVE: &str = "Approve";
+/// Choices on the question before an agent uses a skill.
+const ALLOW: &str = "Allow";
+const ALWAYS_ALLOW: &str = "Always allow";
+const DENY: &str = "Deny";
+
+/// The skill tools. An agent sees every skill of its space, uses those turned on for it once a
+/// person allows each use (or always allowed the skill), and may save, change or delete only its
+/// own skills, each time with a person's approval.
+async fn dispatch_skill(agents: &Supervisor, agent: &AgentRecord, call: Call) -> ApiResult<Value> {
+    let db = agents.db();
+    let refuse = |detail: String| ApiError::BadRequest("invalid_skill", detail);
+    let mine = |skill: &skills::Skill| skill.created_by_agent_id.as_deref() == Some(&agent.id);
+    match call {
+        Call::ListSkills {} => {
+            let used = skills::ids_for_agent(db, &agent.id).await?;
+            let all = skills::list(db, &agent.space_id).await?;
+            Ok(json!(
+                all.iter()
+                    .map(|skill| json!({
+                        "name": skill.name,
+                        "description": skill.description,
+                        "enabled": used.contains(&skill.id),
+                        "saved_by_you": mine(skill),
+                    }))
+                    .collect::<Vec<_>>()
+            ))
+        }
+        Call::SaveSkill {
+            name,
+            description,
+            body,
+        } => {
+            let fields = SkillFields::new(&name, &description, &body)?;
+            let existing = skills::get_by_name(db, &agent.space_id, &fields.name).await?;
+            let verb = match &existing {
+                Some(skill) if !mine(skill) => {
+                    return Err(refuse(format!(
+                        "The skill `{}` was not saved by you, so you cannot change it. Save \
+                         yours under another name.",
+                        skill.name
+                    )));
+                }
+                Some(_) => "change",
+                None => "save",
+            };
+            approve(
+                agents,
+                agent,
+                format!("{} wants to {verb} the skill “{}”", agent.name, fields.name),
+                format!("{}\n\n{}", fields.description, fields.body),
+            )
+            .await?;
+            // Read again: the library may have changed while the person decided.
+            let (skill, outcome) =
+                match skills::get_by_name(db, &agent.space_id, &fields.name).await? {
+                    Some(mut skill) if mine(&skill) => {
+                        skills::update(db, &mut skill, fields).await?;
+                        (skill, "updated")
+                    }
+                    Some(skill) => {
+                        return Err(refuse(format!(
+                            "The skill `{}` was not saved by you, so you cannot change it. Save \
+                             yours under another name.",
+                            skill.name
+                        )));
+                    }
+                    None => {
+                        let skill =
+                            skills::create(db, &agent.space_id, fields, Author::Agent(&agent.id))
+                                .await?;
+                        (skill, "created")
+                    }
+                };
+            refresh_skills_later(agents, skills::agents_using(db, &skill.id).await?);
+            Ok(json!({
+                "name": skill.name,
+                "outcome": outcome,
+                "note": "Your skill list updates once this turn ends.",
+            }))
+        }
+        Call::DeleteSkill { name } => {
+            let skill = skills::get_by_name(db, &agent.space_id, name.trim())
+                .await?
+                .ok_or_else(|| refuse(format!("There is no skill named `{}`.", name.trim())))?;
+            if !mine(&skill) {
+                return Err(refuse(format!(
+                    "The skill `{}` was not saved by you, so you cannot delete it.",
+                    skill.name
+                )));
+            }
+            approve(
+                agents,
+                agent,
+                format!("{} wants to delete the skill “{}”", agent.name, skill.name),
+                format!("{}\n\n{}", skill.description, skill.body),
+            )
+            .await?;
+            let users = skills::agents_using(db, &skill.id).await?;
+            skills::delete(db, &skill.id).await?;
+            refresh_skills_later(agents, users);
+            Ok(json!({"deleted": skill.name}))
+        }
+        Call::RequestSkillUse { name } => request_skill_use(agents, agent, &name).await,
+        _ => Err(ApiError::internal("not a skill tool")),
+    }
+}
+
+/// Whether the agent may use the skill `name` now: at once when it is always allowed, else once a
+/// person allows it. The question is the asking agent's own, a sub-agent's too, so it lives and
+/// ends with that agent's work (the parent's tray points to it).
+async fn request_skill_use(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    name: &str,
+) -> ApiResult<Value> {
+    let db = agents.db();
+    let refuse = |detail: String| ApiError::BadRequest("invalid_skill", detail);
+    let skill = skills::for_agent(db, &agent.id)
+        .await?
+        .into_iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| refuse(format!("The skill `{name}` is not turned on for you.")))?;
+    if skill.always_allowed_at.is_some() {
+        return Ok(json!({"allowed": true}));
+    }
+    let choice = agents
+        .ask_person(
+            &agent.id,
+            format!("{} wants to use the skill “{}”", agent.name, skill.name),
+            Some(skill.description.clone()),
+            &[ALLOW, ALWAYS_ALLOW, DENY],
+        )
+        .await;
+    let allowed = match choice.as_deref() {
+        Some(ALWAYS_ALLOW) => {
+            if let Some(mut skill) = skills::get(db, &skill.id).await? {
+                skills::set_always_allowed(db, &mut skill, true).await?;
+            }
+            true
+        }
+        Some(ALLOW) => true,
+        _ => false,
+    };
+    Ok(json!({"allowed": allowed}))
+}
+
+/// Waits for a person to approve what the agent is about to do with a skill.
+async fn approve(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    title: String,
+    message: String,
+) -> ApiResult<()> {
+    let choice = agents
+        .ask_person(&agent.id, title, Some(message), &[APPROVE, DENY])
+        .await;
+    if choice.as_deref() == Some(APPROVE) {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest(
+            "skill_not_approved",
+            "The person did not approve this. Do not try again unless they ask you to.".into(),
+        ))
+    }
+}
+
+/// Refreshes the skills of `agent_ids` after the tool call is answered, so the reload never waits
+/// on the call that caused it.
+fn refresh_skills_later(agents: &Supervisor, agent_ids: Vec<String>) {
+    let agents = agents.clone();
+    tokio::spawn(async move { agents.refresh_skills(&agent_ids).await });
 }
 
 /// The tools between an agent and its sub-agents.

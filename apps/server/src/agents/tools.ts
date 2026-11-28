@@ -1,6 +1,6 @@
 // Written by Tuttofare to <home>/.pi/agent/extensions/tuttofare-tools.ts on every start; edits are
-// overwritten. Tools for the agent to manage itself (its description, its avatar, its schedules and
-// its watches) and to message the other agents of its space.
+// overwritten. Tools for the agent to manage itself (its description, its avatar, its schedules, its
+// watches and its skills) and to message the other agents of its space.
 // Each call travels to Tuttofare as an `editor` dialog titled "tuttofare:tool", which Tuttofare
 // answers itself (apps/server/src/agents/tools.rs); no person sees it.
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
@@ -197,6 +197,47 @@ export default function tuttofareTools(pi: ExtensionAPI) {
     label: 'Delete watch',
     description: 'Delete one of your watches.',
     parameters: Type.Object({ id: Type.String({ description: 'The trigger id from list_triggers' }) }),
+  })
+
+  tool({
+    name: 'list_skills',
+    label: 'List skills',
+    description:
+      "List the skills of your space: names, descriptions, whether each is enabled for you (enabled skills are listed in your system prompt and loaded from their SKILL.md), and whether you saved it (you can only change or delete the ones you saved).",
+    parameters: Type.Object({}),
+  })
+
+  tool({
+    name: 'save_skill',
+    label: 'Save skill',
+    description:
+      'Save a skill: reusable instructions for a kind of task, loaded when a task calls for them. Saving under the name of a skill you saved replaces it; a new name creates one, enabled for you, which people can also turn on for other agents of your space. Your skill list updates once this turn ends.',
+    promptGuidelines: [
+      'When you work out how to do a recurring kind of task (steps, commands, pitfalls, where things are), save it with save_skill so you can follow it next time.',
+      'Call list_skills before save_skill, and improve an existing skill of yours rather than adding a near-duplicate.',
+      'Save skills with save_skill, not by writing files: Tuttofare rewrites ~/.pi/agent/skills from the skills it keeps.',
+    ],
+    parameters: Type.Object({
+      name: Type.String({
+        description: 'Lowercase letters, digits and single hyphens, up to 64 characters, such as "release-notes"',
+        maxLength: 64,
+      }),
+      description: Type.String({
+        description:
+          'What the skill does and when to use it, such as "Write release notes from merged pull requests. Use when asked for a changelog or release notes." This decides when it gets loaded.',
+        maxLength: 1024,
+      }),
+      body: Type.String({
+        description: 'The instructions in Markdown, without front matter: what to do, step by step, for your future self.',
+      }),
+    }),
+  })
+
+  tool({
+    name: 'delete_skill',
+    label: 'Delete skill',
+    description: 'Delete a skill you saved. Skills made by people or other agents can only be deleted by them.',
+    parameters: Type.Object({ name: Type.String({ description: 'The skill name from list_skills' }) }),
   })
 
   tool({

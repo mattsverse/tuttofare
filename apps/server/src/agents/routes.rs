@@ -468,10 +468,8 @@ async fn abort_agent(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     super::get_for(&state.db, &current, &id).await?;
-    running_process(&state, &id)?
-        .request(json!({"type": "abort"}))
-        .await
-        .map_err(rpc_error)?;
+    let pi = running_process(&state, &id)?;
+    state.agents.abort(&id, &pi).await.map_err(rpc_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -11,6 +11,10 @@ export const zAgentConnectors = z.object({
     connector_ids: z.array(z.string())
 });
 
+export const zAgentSkills = z.object({
+    skill_ids: z.array(z.string())
+});
+
 /**
  * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
  * `confirmed` for `confirm`, or neither to dismiss the question.
@@ -107,6 +111,12 @@ export const zCreateCustomProviderRequest = z.object({
     models: z.optional(z.array(z.string())),
     name: z.string(),
     slug: z.string()
+});
+
+export const zCreateSkillRequest = z.object({
+    body: z.string(),
+    description: z.string(),
+    name: z.string()
 });
 
 /**
@@ -447,6 +457,22 @@ export const zSignUpRequest = z.object({
     password: z.string()
 });
 
+/**
+ * A skill of a space.
+ */
+export const zSkill = z.object({
+    always_allowed_at: z.nullish(z.int()),
+    body: z.string(),
+    created_at: z.int(),
+    created_by_agent_id: z.nullish(z.string()),
+    created_by_user_id: z.nullish(z.string()),
+    description: z.string(),
+    id: z.string(),
+    name: z.string(),
+    space_id: z.string(),
+    updated_at: z.int()
+});
+
 export const zSpaceRequest = z.object({
     name: z.string()
 });
@@ -627,6 +653,16 @@ export const zUpdateCustomProviderRequest = z.object({
     api_key: z.nullish(z.string()),
     base_url: z.nullish(z.string()),
     models: z.nullish(z.array(z.string())),
+    name: z.nullish(z.string())
+});
+
+/**
+ * Changes to a skill. Omitted fields keep their value.
+ */
+export const zUpdateSkillRequest = z.object({
+    always_allowed: z.nullish(z.boolean()),
+    body: z.nullish(z.string()),
+    description: z.nullish(z.string()),
     name: z.nullish(z.string())
 });
 
@@ -845,6 +881,20 @@ export const zSendMessagePath = z.object({
 
 export const zSendMessageResponse2 = zSendMessageResponse;
 
+export const zGetAgentSkillsPath = z.object({
+    id: z.string()
+});
+
+export const zGetAgentSkillsResponse = zAgentSkills;
+
+export const zSetAgentSkillsBody = zAgentSkills;
+
+export const zSetAgentSkillsPath = z.object({
+    id: z.string()
+});
+
+export const zSetAgentSkillsResponse = zAgentSkills;
+
 export const zStartAgentPath = z.object({
     id: z.string()
 });
@@ -997,6 +1047,20 @@ export const zPreviewInviteQuery = z.object({
 });
 
 export const zPreviewInviteResponse = zInvitePreview;
+
+export const zDeleteSkillPath = z.object({
+    id: z.string()
+});
+
+export const zDeleteSkillResponse = z.void();
+
+export const zUpdateSkillBody = zUpdateSkillRequest;
+
+export const zUpdateSkillPath = z.object({
+    id: z.string()
+});
+
+export const zUpdateSkillResponse = zSkill;
 
 export const zListSpacesResponse = z.array(zSpace);
 
@@ -1195,6 +1259,20 @@ export const zPutSecretPath = z.object({
 });
 
 export const zPutSecretResponse = zSecret;
+
+export const zListSkillsPath = z.object({
+    space_id: z.string()
+});
+
+export const zListSkillsResponse = z.array(zSkill);
+
+export const zCreateSkillBody = zCreateSkillRequest;
+
+export const zCreateSkillPath = z.object({
+    space_id: z.string()
+});
+
+export const zCreateSkillResponse = zSkill;
 
 export const zDeleteTriggerPath = z.object({
     id: z.string()

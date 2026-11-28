@@ -53,6 +53,10 @@ export type AgentConnectors = {
     connector_ids: Array<string>;
 };
 
+export type AgentSkills = {
+    skill_ids: Array<string>;
+};
+
 export type AgentStatus = {
     /**
      * True while pi works on a prompt, from `agent_start` to `agent_settled`.
@@ -409,6 +413,21 @@ export type CreateCustomProviderRequest = {
     slug: string;
 };
 
+export type CreateSkillRequest = {
+    /**
+     * The Markdown instructions, without front matter.
+     */
+    body: string;
+    /**
+     * What the skill does and when to use it.
+     */
+    description: string;
+    /**
+     * Lowercase letters, digits and single hyphens, such as `release-notes`.
+     */
+    name: string;
+};
+
 export type CreateSpaceInviteRequest = {
     role?: SpaceRole | null;
 };
@@ -736,6 +755,41 @@ export type SignUpRequest = {
 };
 
 /**
+ * A skill of a space.
+ */
+export type Skill = {
+    /**
+     * When a person chose Always allow, in epoch milliseconds: agents then use it without asking.
+     * Unset, each use waits for a person to allow it.
+     */
+    always_allowed_at?: number | null;
+    /**
+     * The Markdown instructions, without front matter.
+     */
+    body: string;
+    created_at: number;
+    /**
+     * The agent that saved it, when an agent did. That agent may change or delete it.
+     */
+    created_by_agent_id?: string | null;
+    /**
+     * The person who made it, when a person did.
+     */
+    created_by_user_id?: string | null;
+    /**
+     * What the skill does and when to use it. The model reads this to decide whether to load it.
+     */
+    description: string;
+    id: string;
+    /**
+     * Lowercase letters, digits and single hyphens, such as `release-notes`. Unique in the space.
+     */
+    name: string;
+    space_id: string;
+    updated_at: number;
+};
+
+/**
  * A space, as the signed-in person sees it.
  */
 export type Space = {
@@ -939,6 +993,19 @@ export type UpdateCustomProviderRequest = {
     api_key?: string | null;
     base_url?: string | null;
     models?: Array<string> | null;
+    name?: string | null;
+};
+
+/**
+ * Changes to a skill. Omitted fields keep their value.
+ */
+export type UpdateSkillRequest = {
+    /**
+     * True lets agents use it without asking; false makes each use ask a person again.
+     */
+    always_allowed?: boolean | null;
+    body?: string | null;
+    description?: string | null;
     name?: string | null;
 };
 
@@ -1525,6 +1592,58 @@ export type SendMessageResponses = {
 };
 
 export type SendMessageResponse2 = SendMessageResponses[keyof SendMessageResponses];
+
+export type GetAgentSkillsData = {
+    body?: never;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/skills';
+};
+
+export type GetAgentSkillsErrors = {
+    404: Problem;
+};
+
+export type GetAgentSkillsError = GetAgentSkillsErrors[keyof GetAgentSkillsErrors];
+
+export type GetAgentSkillsResponses = {
+    200: AgentSkills;
+};
+
+export type GetAgentSkillsResponse = GetAgentSkillsResponses[keyof GetAgentSkillsResponses];
+
+export type SetAgentSkillsData = {
+    body: AgentSkills;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/skills';
+};
+
+export type SetAgentSkillsErrors = {
+    /**
+     * A skill does not exist
+     */
+    400: Problem;
+    404: Problem;
+};
+
+export type SetAgentSkillsError = SetAgentSkillsErrors[keyof SetAgentSkillsErrors];
+
+export type SetAgentSkillsResponses = {
+    200: AgentSkills;
+};
+
+export type SetAgentSkillsResponse = SetAgentSkillsResponses[keyof SetAgentSkillsResponses];
 
 export type StartAgentData = {
     body?: never;
@@ -2189,6 +2308,53 @@ export type PreviewInviteResponses = {
 };
 
 export type PreviewInviteResponse = PreviewInviteResponses[keyof PreviewInviteResponses];
+
+export type DeleteSkillData = {
+    body?: never;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/skills/{id}';
+};
+
+export type DeleteSkillErrors = {
+    404: Problem;
+};
+
+export type DeleteSkillError = DeleteSkillErrors[keyof DeleteSkillErrors];
+
+export type DeleteSkillResponses = {
+    204: void;
+};
+
+export type DeleteSkillResponse = DeleteSkillResponses[keyof DeleteSkillResponses];
+
+export type UpdateSkillData = {
+    body: UpdateSkillRequest;
+    path: {
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/skills/{id}';
+};
+
+export type UpdateSkillErrors = {
+    400: Problem;
+    404: Problem;
+    /**
+     * The name is taken in the space
+     */
+    409: Problem;
+};
+
+export type UpdateSkillError = UpdateSkillErrors[keyof UpdateSkillErrors];
+
+export type UpdateSkillResponses = {
+    200: Skill;
+};
+
+export type UpdateSkillResponse = UpdateSkillResponses[keyof UpdateSkillResponses];
 
 export type ListSpacesData = {
     body?: never;
@@ -2887,6 +3053,53 @@ export type PutSecretResponses = {
 };
 
 export type PutSecretResponse = PutSecretResponses[keyof PutSecretResponses];
+
+export type ListSkillsData = {
+    body?: never;
+    path: {
+        space_id: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/skills';
+};
+
+export type ListSkillsErrors = {
+    404: Problem;
+};
+
+export type ListSkillsError = ListSkillsErrors[keyof ListSkillsErrors];
+
+export type ListSkillsResponses = {
+    200: Array<Skill>;
+};
+
+export type ListSkillsResponse = ListSkillsResponses[keyof ListSkillsResponses];
+
+export type CreateSkillData = {
+    body: CreateSkillRequest;
+    path: {
+        space_id: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/skills';
+};
+
+export type CreateSkillErrors = {
+    400: Problem;
+    404: Problem;
+    /**
+     * The name is taken in the space
+     */
+    409: Problem;
+};
+
+export type CreateSkillError = CreateSkillErrors[keyof CreateSkillErrors];
+
+export type CreateSkillResponses = {
+    201: Skill;
+};
+
+export type CreateSkillResponse = CreateSkillResponses[keyof CreateSkillResponses];
 
 export type DeleteTriggerData = {
     body?: never;

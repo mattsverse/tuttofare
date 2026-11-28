@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { AgentAvatar } from '@/components/AgentAvatar'
 import { AgentComputer } from '@/components/AgentComputer'
 import { AgentConnectors } from '@/components/AgentConnectors'
+import { AgentSkills } from '@/components/AgentSkills'
 import { AgentFields } from '@/components/AgentFields'
 import { readAgentFields } from '@/lib/agent-fields'
 import { AgentStatusBadge } from '@/components/AgentStatusBadge'
@@ -75,7 +76,7 @@ function PanelBody({
         {agent.subtask ? (
           <p className="mt-8 text-sm text-muted-foreground">
             A sub-agent: it shares the working directory and computer of the agent that started it, and uses that
-            agent's connectors. Its last message goes to that agent as its report.
+            agent's connectors and skills. Its last message goes to that agent as its report.
           </p>
         ) : (
           <>
@@ -85,6 +86,10 @@ function PanelBody({
 
             <section className="mt-8">
               <AgentConnectors agentId={agent.id} running={agent.desired_state === 'running'} />
+            </section>
+
+            <section className="mt-8">
+              <AgentSkills agentId={agent.id} />
             </section>
 
             <section className="mt-8">

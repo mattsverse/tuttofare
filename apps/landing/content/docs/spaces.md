@@ -2,7 +2,7 @@
 title: Spaces and people
 description: "Share agents with other people, who can do what, and how invites work."
 group: Use
-order: 6
+order: 7
 ---
 
 A space owns agents, connectors, secrets, model providers and computer settings. The first account gets a
@@ -14,6 +14,7 @@ space called **Personal**; anyone can make more from the space menu at the top o
 | --- | --- | --- |
 | Make, run and talk to the space's agents | ✓ | ✓ |
 | Switch connectors on for an agent | ✓ | ✓ |
+| Write skills and switch them on for an agent | ✓ | ✓ |
 | Add connectors and sign them in | | ✓ |
 | Manage secrets and model providers | | ✓ |
 | Choose and connect computer providers | | ✓ |
