@@ -138,8 +138,9 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
 - Secrets (`/api/v1/spaces/{space_id}/secrets`, owners only) are per-space environment variables, such as
   `ANTHROPIC_API_KEY`, given to that space's agents at start. They are encrypted with XChaCha20-Poly1305 under `TUTTOFARE_SECRET_KEY`
   or `<data-dir>/secret.key` (created on first start; back it up). Values are write-only.
-  `BOAT_API_KEY` is the exception: it is stored the same way, but managed in Settings → Computers rather
-  than the secrets API, which hides and refuses it, and it is never given to agents (`secrets::SERVER_ONLY`).
+  `BOAT_API_KEY` and `BOAT_OAUTH` (a boat sign-in's tokens) are the exceptions: they are stored the same
+  way, but managed in Settings → Computers rather than the secrets API, which hides and refuses them, and
+  they are never given to agents (`secrets::SERVER_ONLY`).
 - One server per data directory (`<data-dir>/tuttofare.lock`). Running several servers against one
   Postgres database is not supported yet: each would start every agent.
 
@@ -171,9 +172,12 @@ agent's panel or `POST /api/v1/agents/{id}/computer`.
 - **Choosing a provider:** Settings → Computers (`/api/v1/spaces/{space_id}/computer-providers`) lists each
   provider, whether it works for the space, and its default. `PUT …/computer-providers/default` sets the
   default (stored in `spaces.computer_provider`); while it is not available, the first available provider is
-  the default. Providers on the space's own account (boat.dev, `key` is `missing` or `connected`) are connected with
-  `PUT /computer-providers/{kind}/key`, which checks the key with the provider before storing it, and
-  disconnected with `DELETE`. Creating a computer without `provider` uses the default.
+  the default. Providers on the space's own account (boat.dev; `connection` is `missing`, `api_key` or
+  `signed_in`) are connected with an API key (`PUT /computer-providers/{kind}/key`, which checks the key
+  with the provider before storing it) or, where `sign_in` is true, by signing in (`POST
+  /computer-providers/{kind}/sign-in`). Either one replaces the other. `DELETE
+  /computer-providers/{kind}/connection` forgets whichever it is. Creating a computer without `provider`
+  uses the default.
 - **Lifecycle:** a computer starts asleep and nothing exists on the provider until it first wakes. Using it
   wakes it (creating the box when missing); a sweep every 30 s puts boxes to sleep after
   `auto_sleep_minutes` without use (default 15; 0 never). Sleeping stops running programs and keeps files.
@@ -211,8 +215,33 @@ agent's panel or `POST /api/v1/agents/{id}/computer`.
   trusted with whatever the engine can reach.
 
 - **boat.dev** (`computers/boat.rs`) runs each computer as a [boat](https://boat.dev) sandbox, a full
-  Ubuntu VM, on the boat account of the agent's space: it is available once an owner connects a boat API key in
-  Settings → Computers (kept as the space's secret `BOAT_API_KEY`), and every call (the auto-sleep sweep too) uses that key. The image is `ubuntu`
+  Ubuntu VM, on the boat account of the agent's space: it is available once an owner connects that account in
+  Settings → Computers, and every call (the auto-sleep sweep too) uses it. Owners paste an API key (kept as
+  the space's secret `BOAT_API_KEY`) or, when the server has a boat OAuth app, sign in with boat.dev
+  (`computers/boat/oauth.rs`).
+  To offer the sign-in, register an app (`boat app create "Tuttofare" --redirect-uri
+  <origin>/api/v1/computer-providers/oauth/callback`) and set `TUTTOFARE_BOAT_CLIENT_ID` and
+  `TUTTOFARE_BOAT_CLIENT_SECRET`. Server apps need an `https` origin. For local development, make the app
+  with `--no-secret`, leave the secret unset, and open Tuttofare at `http://localhost:<port>`, since boat
+  only allows `http` redirects to `localhost`. Without a client ID, boat.dev asks for an API key. The sign-in
+  uses PKCE and asks for `account.read`, `sandbox.read`, `sandbox.create`, `sandbox.resume`,
+  `sandbox.stop`, `sandbox.delete-own`, `exec`, `desktop` and `snapshot.read` (to start from saved
+  snapshots). `sandbox.delete-own` only reaches boxes the sign-in made, so computers made earlier with
+  an API key cannot be deleted through it; the web app warns before switching from a key to a sign-in. A sign-in with any of them unticked is
+  refused. Its tokens are kept as the space's secret `BOAT_OAUTH` and renewed a few minutes before the
+  hour they last, or when boat refuses one. boat rotates refresh tokens and ends the connection when an
+  old one comes back, so renewals, sign-ins, keys and sign-outs of a space run one at a time, and a
+  renewal whose answer is lost or cut off is resent within the minute boat allows, waiting out
+  throttling (should boat stay unreachable for that whole minute, the sign-in cannot be saved and an
+  owner connects again). Renewals run as their own tasks, so a request that goes away mid-renewal
+  does not stop it, and renewed tokens are saved again for a while if the database fails. A sign-in
+  holds the space from its code exchange to its save, so the last one boat issued is the one kept.
+  Sign in from one space per boat account: a second sign-in of the same account (from another space)
+  may end the first one's connection at boat. Other spaces can use an API key of that account. Only `invalid_grant` ends
+  a sign-in (an owner must connect again); throttling (honouring `Retry-After`) and outages keep it and
+  back off. Tokens remember the issuer and client they came from: after the boat app changes, a space
+  counts as disconnected and its old tokens are never sent anywhere. `TUTTOFARE_BOAT_OAUTH_ISSUER` changes the authorization
+  server (default `https://boat.dev`), whose endpoints come from its RFC 8414 metadata. The image is `ubuntu`
   (boat's desktop image) or the name of a saved snapshot, sent as `from`. Sandboxes are created with
   `noEnv` (nothing from the boat account's environments reaches the box), no boat auto-stop (Tuttofare's
   sweep stops them; trial accounts, which require one, get 2 hours) and the labels `tuttofare.computer`

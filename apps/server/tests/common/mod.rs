@@ -46,6 +46,15 @@ pub(crate) struct TestApp {
 }
 
 pub(crate) async fn test_app() -> TestApp {
+    build(false).await
+}
+
+/// [`test_app`] on a server with a boat OAuth app, so spaces can sign in to boat.
+pub(crate) async fn test_app_with_boat_sign_in() -> TestApp {
+    build(true).await
+}
+
+async fn build(boat_sign_in: bool) -> TestApp {
     let dir = tempfile::tempdir().unwrap();
     let url = format!("sqlite://{}", dir.path().join("test.db").display());
     let db = Db::connect(&url).await.unwrap();
@@ -62,6 +71,9 @@ pub(crate) async fn test_app() -> TestApp {
             docker_bin: fake_docker(dir.path(), &docker_state),
             docker_image: "ubuntu:24.04".into(),
             boat_api_url: boat.url.clone(),
+            boat_client_id: boat_sign_in.then(|| fake_boat::CLIENT_ID.to_owned()),
+            boat_client_secret: boat_sign_in.then(|| fake_boat::CLIENT_SECRET.to_owned()),
+            boat_oauth_issuer: boat.issuer.clone(),
         }),
     );
     let connectors = Connectors::new(db.clone(), cipher.clone(), ORIGIN).unwrap();

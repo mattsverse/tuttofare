@@ -285,9 +285,12 @@ pub(crate) async fn delete(db: &Db, space_id: &str, name: &str) -> ApiResult<boo
     Ok(result.rows_affected() > 0)
 }
 
-/// Secrets only the server uses, on the person's behalf, and never gives to agents: a boat.dev key
-/// would let an agent create and delete machines on the person's account.
-pub const SERVER_ONLY: &[&str] = &[crate::computers::BOAT_API_KEY_SECRET];
+/// Secrets only the server uses, on the space's behalf, and never gives to agents: a boat.dev key
+/// or sign-in would let an agent create and delete machines on the space's account.
+pub const SERVER_ONLY: &[&str] = &[
+    crate::computers::BOAT_API_KEY_SECRET,
+    crate::computers::BOAT_TOKENS_SECRET,
+];
 
 /// One secret's value, or `None` when there is none or it no longer decrypts.
 pub(crate) async fn value(

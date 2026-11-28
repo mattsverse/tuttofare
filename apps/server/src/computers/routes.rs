@@ -1,8 +1,8 @@
 use axum::Json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
+use axum::response::{Redirect, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,7 +10,10 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::{Computer, ComputerProviderInfo, ComputerProviderKind, NewComputer, Screen};
+use super::{
+    BOAT_CALLBACK_PATH, BoatCallback, Computer, ComputerProviderInfo, ComputerProviderKind,
+    NewComputer, Screen,
+};
 use crate::agents::{self, AgentRecord, DesiredState};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
@@ -20,10 +23,10 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_computer_providers))
         .routes(routes!(set_default_computer_provider))
-        .routes(routes!(
-            connect_computer_provider,
-            disconnect_computer_provider
-        ))
+        .routes(routes!(connect_computer_provider))
+        .routes(routes!(disconnect_computer_provider))
+        .routes(routes!(start_computer_provider_sign_in))
+        .routes(routes!(computer_provider_oauth_callback))
         .routes(routes!(
             get_computer,
             create_computer,
@@ -61,6 +64,21 @@ pub(super) struct SetDefaultComputerProviderRequest {
 pub(super) struct ConnectComputerProviderRequest {
     /// The API key from the provider's account.
     pub key: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct StartComputerProviderSignInResponse {
+    /// Open this in the browser. The provider sends the person back to Tuttofare.
+    pub authorization_url: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CallbackQuery {
+    state: Option<String>,
+    code: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -127,8 +145,9 @@ async fn set_default_computer_provider(
     ))
 }
 
-/// Connects the space's account on a provider that runs computers on it (boat.dev). The key is
-/// checked with the provider, stored encrypted, and never given to agents. Owners only.
+/// Connects the space's account on a provider that runs computers on it (boat.dev) with an API
+/// key, in place of any sign-in. The key is checked with the provider, stored encrypted, and never
+/// given to agents. Owners only.
 #[utoipa::path(
     put,
     path = "/api/v1/spaces/{space_id}/computer-providers/{kind}/key",
@@ -158,11 +177,11 @@ async fn connect_computer_provider(
     ))
 }
 
-/// Forgets the space's key for a provider. Its computers on it stop working until an owner
-/// connects again. Owners only.
+/// Forgets how the space connected a provider: its API key or its sign-in, which is also ended at
+/// the provider. Its computers on it stop working until an owner connects again. Owners only.
 #[utoipa::path(
     delete,
-    path = "/api/v1/spaces/{space_id}/computer-providers/{kind}/key",
+    path = "/api/v1/spaces/{space_id}/computer-providers/{kind}/connection",
     tag = "computers",
     operation_id = "disconnectComputerProvider",
     params(
@@ -171,7 +190,7 @@ async fn connect_computer_provider(
     ),
     responses(
         (status = OK, body = Vec<ComputerProviderInfo>),
-        (status = BAD_REQUEST, body = Problem, description = "The provider takes no key"),
+        (status = BAD_REQUEST, body = Problem, description = "The provider needs no account"),
         (status = FORBIDDEN, body = Problem),
         (status = NOT_FOUND, body = Problem),
     )
@@ -183,6 +202,105 @@ async fn disconnect_computer_provider(
 ) -> ApiResult<Json<Vec<ComputerProviderInfo>>> {
     crate::spaces::require_owner(&state.db, &current, &space_id).await?;
     Ok(Json(state.computers.disconnect(&space_id, kind).await?))
+}
+
+/// Starts connecting the space's account on a provider by signing in to it (OAuth), for providers
+/// whose `sign_in` is true. Send the browser to the returned URL; it comes back to
+/// `/api/v1/computer-providers/oauth/callback`, then to Settings → Computers. Owners only.
+#[utoipa::path(
+    post,
+    path = "/api/v1/spaces/{space_id}/computer-providers/{kind}/sign-in",
+    tag = "computers",
+    operation_id = "startComputerProviderSignIn",
+    params(
+        ("space_id" = String, Path),
+        ("kind" = ComputerProviderKind, Path, description = "The provider"),
+    ),
+    responses(
+        (status = OK, body = StartComputerProviderSignInResponse),
+        (status = BAD_REQUEST, body = Problem, description = "The provider or this server offers no sign-in, or it could not start"),
+        (status = FORBIDDEN, body = Problem),
+        (status = NOT_FOUND, body = Problem),
+    )
+)]
+async fn start_computer_provider_sign_in(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((space_id, kind)): Path<(String, ComputerProviderKind)>,
+) -> ApiResult<Json<StartComputerProviderSignInResponse>> {
+    crate::spaces::require_owner(&state.db, &current, &space_id).await?;
+    let redirect_uri = format!("{}{BOAT_CALLBACK_PATH}", state.config.origin);
+    let authorization_url = state
+        .computers
+        .start_sign_in(&current.user.id, &space_id, kind, redirect_uri)
+        .await?;
+    Ok(Json(StartComputerProviderSignInResponse {
+        authorization_url,
+    }))
+}
+
+/// Where boat.dev sends the browser after a sign-in. Redirects to Settings → Computers with
+/// `connected=boat`, or with `error=<message>`.
+#[utoipa::path(
+    get,
+    path = "/api/v1/computer-providers/oauth/callback",
+    tag = "computers",
+    operation_id = "computerProviderOAuthCallback",
+    params(
+        ("state" = Option<String>, Query, description = "The state Tuttofare sent"),
+        ("code" = Option<String>, Query, description = "The authorization code"),
+        ("iss" = Option<String>, Query, description = "The authorization server (RFC 9207)"),
+        ("error" = Option<String>, Query, description = "Why the sign-in failed"),
+        ("error_description" = Option<String>, Query),
+    ),
+    responses((status = SEE_OTHER, description = "To Settings, Computers, or to sign-in"))
+)]
+async fn computer_provider_oauth_callback(
+    State(state): State<AppState>,
+    current: Result<CurrentUser, ApiError>,
+    Query(query): Query<CallbackQuery>,
+) -> Redirect {
+    // The cookie is `SameSite=Lax`, so it comes along on this top-level navigation. A sign-in only
+    // completes for the person who started it.
+    let Ok(current) = current else {
+        return Redirect::to("/login");
+    };
+    let callback = BoatCallback {
+        state: query.state,
+        code: query.code,
+        iss: query.iss,
+        error: query.error,
+        error_description: query.error_description,
+    };
+    match state
+        .computers
+        .finish_sign_in(&current.user.id, callback)
+        .await
+    {
+        Ok(space) => Redirect::to(&computers_page(Some(&space), &[("connected", "boat")])),
+        Err((space, message)) => {
+            Redirect::to(&computers_page(space.as_deref(), &[("error", &message)]))
+        }
+    }
+}
+
+/// The web app's Settings → Computers page of `space` (or of the space last open, when unknown)
+/// with `params` in its query.
+#[expect(clippy::expect_used, reason = "a literal URL, which always parses")]
+fn computers_page(space: Option<&str>, params: &[(&str, &str)]) -> String {
+    let mut url = reqwest::Url::parse("http://tuttofare.invalid/").expect("a valid URL");
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .expect("an http URL has path segments");
+        segments.clear();
+        if let Some(space) = space {
+            segments.extend(["s", space]);
+        }
+        segments.extend(["settings", "computers"]);
+    }
+    url.query_pairs_mut().extend_pairs(params);
+    format!("{}?{}", url.path(), url.query().unwrap_or_default())
 }
 
 /// The agent's computer, if it has one.

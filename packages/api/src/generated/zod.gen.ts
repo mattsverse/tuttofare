@@ -75,6 +75,16 @@ export const zConnectComputerProviderRequest = z.object({
     key: z.string()
 });
 
+/**
+ * Whether a provider runs on the space's own account, and how the space connected it.
+ */
+export const zConnection = z.enum([
+    'not_needed',
+    'missing',
+    'api_key',
+    'signed_in'
+]);
+
 export const zCreateAgentRequest = z.object({
     avatar: z.nullish(zAvatar),
     description: z.optional(z.string()),
@@ -247,15 +257,6 @@ export const zInstallConnectorRequest = z.object({
 });
 
 /**
- * Whether a provider needs the person's API key, and whether they connected one.
- */
-export const zKeyState = z.enum([
-    'not_needed',
-    'missing',
-    'connected'
-]);
-
-/**
  * What the agent did with a message.
  */
 export const zMessageDisposition = z.enum([
@@ -381,14 +382,15 @@ export const zComputer = z.object({
  */
 export const zComputerProviderInfo = z.object({
     available: z.boolean(),
+    connection: zConnection,
     default: z.boolean(),
     default_image: z.string(),
     detail: z.nullish(z.string()),
     image_hint: z.string(),
-    key: zKeyState,
     kind: zComputerProviderKind,
     name: z.string(),
-    screen: zScreenKind
+    screen: zScreenKind,
+    sign_in: z.boolean()
 });
 
 export const zComputerResponse = z.object({
@@ -504,6 +506,10 @@ export const zSpaceMember = z.object({
     name: z.string(),
     role: zSpaceRole,
     user_id: z.string()
+});
+
+export const zStartComputerProviderSignInResponse = z.object({
+    authorization_url: z.string()
 });
 
 export const zStartSignInResponse = z.object({
@@ -903,6 +909,14 @@ export const zSignUpBody = zSignUpRequest;
 
 export const zSignUpResponse = zSessionResponse;
 
+export const zComputerProviderOAuthCallbackQuery = z.object({
+    state: z.optional(z.string()),
+    code: z.optional(z.string()),
+    iss: z.optional(z.string()),
+    error: z.optional(z.string()),
+    error_description: z.optional(z.string())
+});
+
 export const zListConnectorCatalogResponse = z.array(zCatalogEntry);
 
 export const zConnectorOAuthCallbackQuery = z.object({
@@ -1059,6 +1073,13 @@ export const zConnectComputerProviderPath = z.object({
 });
 
 export const zConnectComputerProviderResponse = z.array(zComputerProviderInfo);
+
+export const zStartComputerProviderSignInPath = z.object({
+    space_id: z.string(),
+    kind: zComputerProviderKind
+});
+
+export const zStartComputerProviderSignInResponse2 = zStartComputerProviderSignInResponse;
 
 export const zListConnectorsPath = z.object({
     space_id: z.string()

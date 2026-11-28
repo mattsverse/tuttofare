@@ -1489,6 +1489,66 @@
         }
       }
     },
+    "/api/v1/computer-providers/oauth/callback": {
+      "get": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Where boat.dev sends the browser after a sign-in. Redirects to Settings → Computers with\n`connected=boat`, or with `error=<message>`.",
+        "operationId": "computerProviderOAuthCallback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The state Tuttofare sent",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "description": "The authorization server (RFC 9207)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "Why the sign-in failed",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "To Settings, Computers, or to sign-in"
+          }
+        }
+      }
+    },
     "/api/v1/connector-catalog": {
       "get": {
         "tags": [
@@ -2622,12 +2682,82 @@
         }
       }
     },
+    "/api/v1/spaces/{space_id}/computer-providers/{kind}/connection": {
+      "delete": {
+        "tags": [
+          "computers"
+        ],
+        "summary": "Forgets how the space connected a provider: its API key or its sign-in, which is also ended at\nthe provider. Its computers on it stop working until an owner connects again. Owners only.",
+        "operationId": "disconnectComputerProvider",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "The provider",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ComputerProviderKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComputerProviderInfo"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The provider needs no account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/spaces/{space_id}/computer-providers/{kind}/key": {
       "put": {
         "tags": [
           "computers"
         ],
-        "summary": "Connects the space's account on a provider that runs computers on it (boat.dev). The key is\nchecked with the provider, stored encrypted, and never given to agents. Owners only.",
+        "summary": "Connects the space's account on a provider that runs computers on it (boat.dev) with an API\nkey, in place of any sign-in. The key is checked with the provider, stored encrypted, and never\ngiven to agents. Owners only.",
         "operationId": "connectComputerProvider",
         "parameters": [
           {
@@ -2700,13 +2830,15 @@
             }
           }
         }
-      },
-      "delete": {
+      }
+    },
+    "/api/v1/spaces/{space_id}/computer-providers/{kind}/sign-in": {
+      "post": {
         "tags": [
           "computers"
         ],
-        "summary": "Forgets the space's key for a provider. Its computers on it stop working until an owner\nconnects again. Owners only.",
-        "operationId": "disconnectComputerProvider",
+        "summary": "Starts connecting the space's account on a provider by signing in to it (OAuth), for providers\nwhose `sign_in` is true. Send the browser to the returned URL; it comes back to\n`/api/v1/computer-providers/oauth/callback`, then to Settings → Computers. Owners only.",
+        "operationId": "startComputerProviderSignIn",
         "parameters": [
           {
             "name": "space_id",
@@ -2731,16 +2863,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ComputerProviderInfo"
-                  }
+                  "$ref": "#/components/schemas/StartComputerProviderSignInResponse"
                 }
               }
             }
           },
           "400": {
-            "description": "The provider takes no key",
+            "description": "The provider or this server offers no sign-in, or it could not start",
             "content": {
               "application/json": {
                 "schema": {
@@ -4367,13 +4496,17 @@
           "default_image",
           "image_hint",
           "screen",
-          "key",
+          "connection",
+          "sign_in",
           "default",
           "available"
         ],
         "properties": {
           "available": {
             "type": "boolean"
+          },
+          "connection": {
+            "$ref": "#/components/schemas/Connection"
           },
           "default": {
             "type": "boolean",
@@ -4394,9 +4527,6 @@
             "type": "string",
             "description": "What the image field means on this provider, for the person choosing one."
           },
-          "key": {
-            "$ref": "#/components/schemas/KeyState"
-          },
           "kind": {
             "$ref": "#/components/schemas/ComputerProviderKind"
           },
@@ -4405,6 +4535,10 @@
           },
           "screen": {
             "$ref": "#/components/schemas/ScreenKind"
+          },
+          "sign_in": {
+            "type": "boolean",
+            "description": "Whether the space can connect its account by signing in to the provider, besides with an\nAPI key."
           }
         }
       },
@@ -4451,6 +4585,16 @@
             "description": "The API key from the provider's account."
           }
         }
+      },
+      "Connection": {
+        "type": "string",
+        "description": "Whether a provider runs on the space's own account, and how the space connected it.",
+        "enum": [
+          "not_needed",
+          "missing",
+          "api_key",
+          "signed_in"
+        ]
       },
       "Connector": {
         "type": "object",
@@ -5048,15 +5192,6 @@
           }
         }
       },
-      "KeyState": {
-        "type": "string",
-        "description": "Whether a provider needs the person's API key, and whether they connected one.",
-        "enum": [
-          "not_needed",
-          "missing",
-          "connected"
-        ]
-      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -5611,6 +5746,18 @@
           "owner",
           "member"
         ]
+      },
+      "StartComputerProviderSignInResponse": {
+        "type": "object",
+        "required": [
+          "authorization_url"
+        ],
+        "properties": {
+          "authorization_url": {
+            "type": "string",
+            "description": "Open this in the browser. The provider sends the person back to Tuttofare."
+          }
+        }
       },
       "StartSignInResponse": {
         "type": "object",

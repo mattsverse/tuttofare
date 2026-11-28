@@ -66,14 +66,45 @@ pub struct ComputerArgs {
         default_value = "tuttofare-desktop"
     )]
     pub docker_image: String,
-    /// The boat.dev API the boat computer provider talks to. Each person's own `BOAT_API_KEY`
-    /// secret signs its requests.
+    /// The boat.dev API the boat computer provider talks to, on each space's own boat account.
     #[arg(
         long,
         env = "TUTTOFARE_BOAT_API_URL",
         default_value = "https://boat.dev/api/v1"
     )]
     pub boat_api_url: String,
+    /// The client ID of a boat OAuth app, to let owners connect boat.dev by signing in rather than
+    /// pasting an API key. Its redirect URI is `<origin>/api/v1/computer-providers/oauth/callback`.
+    #[arg(long, env = "TUTTOFARE_BOAT_CLIENT_ID")]
+    pub boat_client_id: Option<String>,
+    /// The boat OAuth app's client secret. Leave it out for an app made with `--no-secret`.
+    #[arg(long, env = "TUTTOFARE_BOAT_CLIENT_SECRET", hide_env_values = true)]
+    pub boat_client_secret: Option<String>,
+    /// The authorization server boat sign-ins go through.
+    #[arg(
+        long,
+        env = "TUTTOFARE_BOAT_OAUTH_ISSUER",
+        default_value = "https://boat.dev"
+    )]
+    pub boat_oauth_issuer: String,
+}
+
+impl ComputerArgs {
+    /// The boat OAuth app, when one is configured.
+    #[must_use]
+    pub fn boat_client(&self) -> Option<crate::computers::BoatClient> {
+        let id = self.boat_client_id.as_deref()?.trim();
+        (!id.is_empty()).then(|| crate::computers::BoatClient {
+            id: id.to_owned(),
+            secret: self
+                .boat_client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|secret| !secret.is_empty())
+                .map(str::to_owned),
+            issuer: self.boat_oauth_issuer.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
