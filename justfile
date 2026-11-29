@@ -59,8 +59,11 @@ pi-checksums version:
 
 test: test-rust test-web
 
+# nextest runs every test binary in parallel (cargo test runs them one after another); it skips
+# doctests, so those run separately.
 test-rust:
-    cargo test --workspace --locked
+    cargo nextest run --workspace --locked
+    cargo test --workspace --locked --doc
 
 test-web:
     cd packages/api && bun run test
@@ -83,7 +86,7 @@ lint-web:
 fmt:
     cargo fmt
 
-# Everything CI runs (CI splits it into parallel jobs: .github/workflows/ci.yml).
+# Everything CI runs (CI splits it into two parallel jobs: .github/workflows/ci.yml).
 check: lint api-check test build build-landing
 
 # One self-contained binary at target/release/tuttofare with the web app embedded.

@@ -1,5 +1,7 @@
-# The same checks as `just check`, split into parallel jobs: Rust lint, Rust tests (with the stale API
-# client check, which shares their debug build), web lint (oxlint type-checks)/tests, and the release build.
+# The same checks as `just check`, in two parallel jobs: Rust tests (with the stale API client check, which
+# shares their debug build), and everything else: lint (oxlint type-checks), web tests and the builds.
+# GitHub bills each job in whole minutes and every job spends ~30s setting up, so short checks share a job;
+# their steps run even when an earlier check fails, so one run reports every failure.
 # Integration tests use SQLite in a temp dir and fake docker/pi binaries, so no services are needed.
 name: ci
 
@@ -19,22 +21,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
-# Each job installs only the tools it needs; nextest and watchexec would be compiled from source.
+# Each job installs only the tools it needs. mise would compile nextest from source, so CI installs its
+# prebuilt binary instead; watchexec is only for `just dev`.
 # rust-cache keys on the job id, so each job keeps its own cache (they build different profiles).
 jobs:
-  rust-lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-        with:
-          install_args: rust just
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: just lint-rust
-
   rust-test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -46,24 +36,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bun install --frozen-lockfile
-      - run: just api-check
-      - run: just test-rust
-
-  web:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
+      - uses: taiki-e/install-action@v2
         with:
-          install_args: bun just
-      - run: bun install --frozen-lockfile
-      - run: just lint-web
-      - run: just test-web
-      - run: just build-landing
+          tool: nextest
+      - id: deps
+        run: bun install --frozen-lockfile
+      - run: just api-check
+      - if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
+        run: just test-rust
+        env:
+          NEXTEST_PROFILE: ci
 
-  build:
+  lint-build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -74,5 +58,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bun install --frozen-lockfile
-      - run: just build
+      - id: deps
+        run: bun install --frozen-lockfile
+      - run: just lint-rust
+      - if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
+        run: just lint-web
+      - if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
+        run: just test-web
+      - if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
+        run: just build-landing
+      # This binary is never shipped: publish.yml builds the image from the Dockerfile. Pull requests build
+      # it unoptimized, which still compiles release-only code (`cfg(not(debug_assertions))`, rust-embed
+      # embedding the built web app) without most of the codegen time. main builds the real profile, then
+      # the pull request one too, so the cache it saves holds both sets of dependencies.
+      - if: ${{ !cancelled() && steps.deps.conclusion == 'success' && github.event_name != 'pull_request' }}
+        run: just build
+      - if: ${{ !cancelled() && steps.deps.conclusion == 'success' }}
+        run: just build
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+          CARGO_PROFILE_RELEASE_LTO: false

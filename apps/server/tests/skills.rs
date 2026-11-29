@@ -333,6 +333,48 @@ async fn agents_save_their_own_skills_once_approved() {
     wait_for_file(&file, |text| text.is_none()).await;
 }
 
+/// pi settling (here after a reply) closes its own dialogs, not a question Tuttofare asked meanwhile.
+#[tokio::test]
+async fn questions_stay_open_when_pi_settles() {
+    let app = test_app().await;
+    let id = app.create_agent().await;
+    app.wait_for(&id, is_state("running")).await;
+    let call = start_tool(
+        &app,
+        &id,
+        &json!({"tool": "save_skill", "params": {
+            "name": "weather-report",
+            "description": "Write the weather report.",
+            "body": "Three lines.",
+        }}),
+    );
+    let asked = app
+        .wait_for(&id, |status| {
+            status["pending_input"]
+                .as_array()
+                .is_some_and(|requests| !requests.is_empty())
+        })
+        .await;
+    let before = asked["status"]["settled_at"].clone();
+
+    app.call(
+        "POST",
+        &format!("/api/v1/agents/{id}/messages"),
+        Some(json!({"message": "hello"})),
+    )
+    .await;
+    app.wait_for(&id, |status| status["settled_at"] != before)
+        .await;
+
+    let question = answer_question(&app, &id, "Approve").await;
+    assert_eq!(
+        question["title"],
+        "Scout wants to save the skill “weather-report”"
+    );
+    let answer = call.await.unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+}
+
 #[tokio::test]
 async fn skill_uses_wait_for_a_person_unless_always_allowed() {
     let app = test_app().await;

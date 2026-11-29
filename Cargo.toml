@@ -85,8 +85,16 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
-# Proc macros (serde, utoipa, sqlx) and password hashing run faster when optimized.
+# Proc macros (serde, utoipa, sqlx) run faster when optimized.
 [profile.dev.build-override]
+opt-level = 3
+
+# build-override only covers build scripts and proc macros, so password hashing needs its own entries.
+# Unoptimized Argon2 takes most of the test suite's CPU: every test signs in.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3
 
 [profile.release]
