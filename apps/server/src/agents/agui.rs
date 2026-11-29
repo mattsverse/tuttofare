@@ -365,7 +365,7 @@ fn metadata(value: Value) -> Option<JsonObject> {
 }
 
 /// The text blocks of a pi message (or tool result), joined. Content may be a plain string.
-pub(super) fn message_text(message: &Value) -> String {
+pub(crate) fn message_text(message: &Value) -> String {
     match &message["content"] {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks

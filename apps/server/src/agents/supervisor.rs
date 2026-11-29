@@ -265,6 +265,16 @@ pub struct StatusChange {
     pub status: AgentStatus,
 }
 
+/// An agent finished its work, with the conversation pi stored then.
+#[derive(Debug, Clone)]
+pub struct Settled {
+    pub agent_id: String,
+    /// The role and timestamp of the last message pi finished before it settled. Messages after it
+    /// in `history` belong to the next run, which may have started before the history was read.
+    pub last: Option<(String, i64)>,
+    pub history: Arc<[Value]>,
+}
+
 /// What subscribers of an agent receive.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
@@ -298,6 +308,7 @@ struct Inner {
     agents_dir: PathBuf,
     handles: Mutex<HashMap<String, Arc<Handle>>>,
     changes: broadcast::Sender<StatusChange>,
+    settled: broadcast::Sender<Settled>,
     /// Held while an agent's skill files or `mcp.json` are rewritten, so two writes never
     /// interleave.
     files: tokio::sync::Mutex<()>,
@@ -456,11 +467,18 @@ impl Supervisor {
                 agents_dir,
                 handles: Mutex::default(),
                 changes: broadcast::channel(EVENT_BUFFER).0,
+                settled: broadcast::channel(EVENT_BUFFER).0,
                 files: tokio::sync::Mutex::default(),
             }),
         };
         tokio::spawn(follow_control(Arc::downgrade(&supervisor.inner), changes));
         Ok(supervisor)
+    }
+
+    /// Every agent's settles from now on, when pi's history could be read.
+    #[must_use]
+    pub fn watch_settled(&self) -> broadcast::Receiver<Settled> {
+        self.inner.settled.subscribe()
     }
 
     /// Status changes of every agent from now on.
@@ -1325,6 +1343,7 @@ async fn watch(
     stop: &mut oneshot::Receiver<()>,
 ) -> bool {
     let mut events = pi.subscribe();
+    let mut last_message: Option<(String, i64)> = None;
     loop {
         tokio::select! {
             _ = &mut *stop => return true,
@@ -1334,13 +1353,33 @@ async fn watch(
                     end_run(inner, handle);
                     let history = history(pi).await;
                     handle.settle(history.as_deref());
+                    if let Some(history) = &history {
+                        let settled = Settled {
+                            agent_id: handle.id.clone(),
+                            last: last_message.clone(),
+                            history: history.as_slice().into(),
+                        };
+                        if inner.settled.send(settled).is_err() {
+                            tracing::trace!("nobody watches settles");
+                        }
+                    }
                     let agents = Supervisor { inner: Arc::clone(inner) };
                     tokio::spawn(subagents::settled(agents, handle.id.clone(), history));
                 }
-                Ok(event) => match ToolCall::from_pi(&event.0) {
-                    Some(call) => run_tool(inner, &handle.id, pi, call),
-                    None => handle.forward(&event.0),
-                },
+                Ok(event) => {
+                    if event.kind() == "message_end" {
+                        let message = event.0.get("message");
+                        let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
+                        let stamp = message.and_then(|m| m.get("timestamp")).and_then(Value::as_i64);
+                        if let (Some(role), Some(stamp)) = (role, stamp) {
+                            last_message = Some((role.to_owned(), stamp));
+                        }
+                    }
+                    match ToolCall::from_pi(&event.0) {
+                        Some(call) => run_tool(inner, &handle.id, pi, call),
+                        None => handle.forward(&event.0),
+                    }
+                }
                 Err(broadcast::error::RecvError::Lagged(missed)) => {
                     tracing::warn!(missed, "agent events lagged");
                 }

@@ -382,6 +382,7 @@ async fn delete_agent(
 ) -> ApiResult<StatusCode> {
     let agent = super::get_for(&state.db, &current, &id).await?;
     subagents::delete_descendants(&state.agents, &agent.id).await?;
+    state.channels.stop_agent(&agent.id).await?;
     state.agents.stop(&agent.id).await;
     // The box would outlive the agent's row. Its container carries a `tuttofare.agent` label, so
     // one left behind here can still be found and removed by hand.

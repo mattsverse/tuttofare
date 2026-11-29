@@ -189,6 +189,212 @@
         }
       }
     },
+    "/api/v1/agents/{id}/channels": {
+      "get": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "The agent's bots on Telegram, Discord and Slack.",
+        "operationId": "listAgentChannels",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentChannels"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/channels/{kind}": {
+      "put": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "Gives the agent a bot on `kind`, or new tokens for it. The tokens are checked with the\nplatform first; the bot then connects in the background.",
+        "operationId": "setAgentChannel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelKind"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetChannelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The platform refused the tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The bot already answers for another agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "Disconnects the agent's bot on `kind` and forgets its tokens.",
+        "operationId": "deleteAgentChannel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelKind"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{id}/chat-pick": {
+      "put": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "Picks the agent for the signed-in person: its bots answer their linked accounts. Unpicked\nagents' bots tell them to pick the agent first.",
+        "operationId": "setAgentChatPick",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatPick"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatPick"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agents/{id}/computer": {
       "get": {
         "tags": [
@@ -2103,6 +2309,80 @@
           },
           "409": {
             "description": "The email is already in use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat-accounts": {
+      "get": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "The signed-in person's linked chat accounts.",
+        "operationId": "listChatAccounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ChatAccount"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat-accounts/link-code": {
+      "post": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "A one-time code, valid for 10 minutes, that links the account which sends it to any agent's\nbot. Making a new one cancels the last.",
+        "operationId": "createChatLinkCode",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatLinkCode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/chat-accounts/{kind}": {
+      "delete": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "Unlinks the signed-in person's account on `kind`. Bots stop answering it.",
+        "operationId": "unlinkChatAccount",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ChannelKind"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5209,6 +5489,25 @@
           }
         }
       },
+      "AgentChannels": {
+        "type": "object",
+        "description": "An agent's bots, and whether the signed-in person picked the agent to talk to on their linked\naccounts.",
+        "required": [
+          "channels",
+          "picked"
+        ],
+        "properties": {
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Channel"
+            }
+          },
+          "picked": {
+            "type": "boolean"
+          }
+        }
+      },
       "AgentConnectors": {
         "type": "object",
         "required": [
@@ -5548,6 +5847,119 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "Channel": {
+        "type": "object",
+        "description": "An agent's bot on one platform.",
+        "required": [
+          "kind",
+          "bot_name",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "bot_name": {
+            "type": "string",
+            "description": "How people find the bot, such as `@scout_bot`."
+          },
+          "bot_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opens a chat with the bot (Telegram) or adds it to a server (Discord), when there is one."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChannelKind"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ChannelState"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ChannelKind": {
+        "type": "string",
+        "description": "A chat platform.",
+        "enum": [
+          "telegram",
+          "discord",
+          "slack"
+        ]
+      },
+      "ChannelState": {
+        "type": "string",
+        "description": "Whether a bot is connected to its platform right now.",
+        "enum": [
+          "connecting",
+          "connected",
+          "error"
+        ]
+      },
+      "ChatAccount": {
+        "type": "object",
+        "description": "A person's linked account on a chat platform.",
+        "required": [
+          "kind",
+          "display_name",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Their name on the platform when they linked."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChannelKind"
+          }
+        }
+      },
+      "ChatLinkCode": {
+        "type": "object",
+        "description": "A one-time code that links the chat account which sends it to an agent's bot.",
+        "required": [
+          "code",
+          "expires_at"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Shown as `XXXX-XXXX`. Send it as is, as `link XXXX-XXXX`, or as `/start XXXXXXXX`."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ChatPick": {
+        "type": "object",
+        "required": [
+          "picked"
+        ],
+        "properties": {
+          "picked": {
+            "type": "boolean"
           }
         }
       },
@@ -7091,6 +7503,26 @@
           },
           "user": {
             "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "SetChannelRequest": {
+        "type": "object",
+        "description": "A bot's tokens. They are checked with the platform before they are stored, and never returned.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "app_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Slack only: an app-level token (`xapp-…`) with `connections:write`, for Socket Mode."
+          },
+          "token": {
+            "type": "string",
+            "description": "Telegram: the token from `@BotFather`. Discord: the bot token. Slack: the bot token\n(`xoxb-…`)."
           }
         }
       },

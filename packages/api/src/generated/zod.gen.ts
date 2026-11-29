@@ -63,6 +63,67 @@ export const zBuiltinProviderSettings = z.object({
 });
 
 /**
+ * A chat platform.
+ */
+export const zChannelKind = z.enum([
+    'telegram',
+    'discord',
+    'slack'
+]);
+
+/**
+ * Whether a bot is connected to its platform right now.
+ */
+export const zChannelState = z.enum([
+    'connecting',
+    'connected',
+    'error'
+]);
+
+/**
+ * An agent's bot on one platform.
+ */
+export const zChannel = z.object({
+    bot_name: z.string(),
+    bot_url: z.nullish(z.string()),
+    created_at: z.int(),
+    error: z.nullish(z.string()),
+    kind: zChannelKind,
+    state: zChannelState,
+    updated_at: z.int()
+});
+
+/**
+ * An agent's bots, and whether the signed-in person picked the agent to talk to on their linked
+ * accounts.
+ */
+export const zAgentChannels = z.object({
+    channels: z.array(zChannel),
+    picked: z.boolean()
+});
+
+/**
+ * A person's linked account on a chat platform.
+ */
+export const zChatAccount = z.object({
+    created_at: z.int(),
+    display_name: z.string(),
+    kind: zChannelKind
+});
+
+/**
+ * A one-time code that links the chat account which sends it to an agent's bot.
+ */
+export const zChatLinkCode = z.object({
+    code: z.string(),
+    expires_at: z.int()
+});
+
+export const zChatPick = z.object({
+    picked: z.boolean()
+});
+
+/**
  * How many sub-agents were cleared.
  */
 export const zClearSubagentsResponse = z.object({
@@ -495,6 +556,14 @@ export const zSessionInfo = z.object({
     id: z.string(),
     last_seen_at: z.int(),
     user_agent: z.nullish(z.string())
+});
+
+/**
+ * A bot's tokens. They are checked with the platform before they are stored, and never returned.
+ */
+export const zSetChannelRequest = z.object({
+    app_token: z.nullish(z.string()),
+    token: z.string()
 });
 
 export const zSetDefaultComputerProviderRequest = z.object({
@@ -955,6 +1024,36 @@ export const zAbortAgentPath = z.object({
 
 export const zAbortAgentResponse = z.void();
 
+export const zListAgentChannelsPath = z.object({
+    id: z.string()
+});
+
+export const zListAgentChannelsResponse = zAgentChannels;
+
+export const zDeleteAgentChannelPath = z.object({
+    id: z.string(),
+    kind: zChannelKind
+});
+
+export const zDeleteAgentChannelResponse = z.void();
+
+export const zSetAgentChannelBody = zSetChannelRequest;
+
+export const zSetAgentChannelPath = z.object({
+    id: z.string(),
+    kind: zChannelKind
+});
+
+export const zSetAgentChannelResponse = zChannel;
+
+export const zSetAgentChatPickBody = zChatPick;
+
+export const zSetAgentChatPickPath = z.object({
+    id: z.string()
+});
+
+export const zSetAgentChatPickResponse = zChatPick;
+
 export const zDeleteComputerPath = z.object({
     id: z.string()
 });
@@ -1192,6 +1291,16 @@ export const zCompleteSetupResponse = zSessionResponse;
 export const zSignUpBody = zSignUpRequest;
 
 export const zSignUpResponse = zSessionResponse;
+
+export const zListChatAccountsResponse = z.array(zChatAccount);
+
+export const zCreateChatLinkCodeResponse = zChatLinkCode;
+
+export const zUnlinkChatAccountPath = z.object({
+    kind: zChannelKind
+});
+
+export const zUnlinkChatAccountResponse = z.void();
 
 export const zComputerProviderOAuthCallbackQuery = z.object({
     state: z.optional(z.string()),

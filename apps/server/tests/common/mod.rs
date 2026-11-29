@@ -1,11 +1,12 @@
 //! Shared setup for the integration tests: an app on a temp SQLite database, signed in as the
 //! first admin, with `tests/fixtures/fake-pi` standing in for pi, `tests/fixtures/fake-docker`
-//! for docker and [`fake_boat`] for the boat.dev API.
+//! for docker, [`fake_boat`] for the boat.dev API and [`fake_chat`] for Telegram, Discord and Slack.
 #![allow(
     dead_code,
     reason = "each test binary uses a different subset of the helpers"
 )]
 pub(crate) mod fake_boat;
+pub(crate) mod fake_chat;
 pub(crate) mod fake_infisical;
 
 use std::path::PathBuf;
@@ -20,8 +21,9 @@ use tower::ServiceExt;
 use tuttofare_server::agents::Supervisor;
 use tuttofare_server::app::{self, AppState};
 use tuttofare_server::auth::setup::SetupGate;
+use tuttofare_server::channels::Channels;
 use tuttofare_server::computers::{Computers, Providers};
-use tuttofare_server::config::{ComputerArgs, Config, RuntimeArgs};
+use tuttofare_server::config::{ChannelArgs, ComputerArgs, Config, RuntimeArgs};
 use tuttofare_server::connectors::Connectors;
 use tuttofare_server::db::Db;
 use tuttofare_server::runtime::Runtime;
@@ -40,6 +42,8 @@ pub(crate) struct TestApp {
     /// The fake docker's state: `containers/<name>/` and a `log` of lifecycle commands.
     pub docker_state: PathBuf,
     pub boat: fake_boat::FakeBoat,
+    pub chat: fake_chat::FakeChat,
+    pub channels: Channels,
     pub cookie: String,
     /// The first user's personal space.
     pub space: String,
@@ -92,6 +96,20 @@ async fn build(boat_sign_in: bool) -> TestApp {
         &dir.path().join("agents"),
     )
     .unwrap();
+    let chat = fake_chat::FakeChat::start().await;
+    let channels = Channels::new(
+        db.clone(),
+        cipher.clone(),
+        agents.clone(),
+        ORIGIN,
+        ChannelArgs {
+            telegram_api_url: chat.telegram_url(),
+            discord_api_url: chat.discord_url(),
+            slack_api_url: chat.slack_url(),
+        },
+    )
+    .unwrap();
+    channels.spawn().await.unwrap();
     let router = app::router(AppState {
         db: db.clone(),
         config: Config::new(ORIGIN),
@@ -102,6 +120,7 @@ async fn build(boat_sign_in: bool) -> TestApp {
         scheduler,
         computers: computers.clone(),
         connectors: connectors.clone(),
+        channels: channels.clone(),
     });
     let mut app = TestApp {
         router,
@@ -111,6 +130,8 @@ async fn build(boat_sign_in: bool) -> TestApp {
         connectors,
         docker_state,
         boat,
+        chat,
+        channels,
         cookie: String::new(),
         space: String::new(),
         dir,

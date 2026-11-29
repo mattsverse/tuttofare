@@ -451,6 +451,30 @@ queued as a follow-up while the agent is busy. Each message starts with a header
   so senders retry.
 - Triggers never start a stopped agent; such runs are recorded as skipped in `last_result`.
 
+## Chat apps
+
+People talk to agents from Telegram, Discord and Slack (`apps/server/src/channels`). Each agent may have its
+own bot on each platform; the server keeps one outbound connection per bot (Telegram long polling, the
+Discord Gateway, Slack Socket Mode), so no public URL is needed.
+
+- **Bots:** `PUT /api/v1/agents/{id}/channels/{kind}` (any member) takes the bot's token (Slack also an
+  app-level `xapp-` token), checks it with the platform, and stores it encrypted with the agent's space. A bot
+  (`bot_id`) answers for one agent. `GET …/channels` lists them with their connection `state`; bots reconnect
+  with backoff (1 s doubling to 60 s). Only direct messages are read. Deleting an agent disconnects its bots.
+- **People:** bots only answer accounts linked to a Tuttofare user (`chat_accounts`, one per person and
+  platform). `POST /api/v1/chat-accounts/link-code` makes a one-time code (10 minutes, only its SHA-256 is
+  stored) that the person sends any agent's bot: `/start XXXXXXXX` (Telegram's deep link), `link XXXX-XXXX`,
+  or the code as shown. Each person picks the agents that may answer them (`PUT /agents/{id}/chat-pick`,
+  `chat_picks`); linking through a bot picks its agent. Strangers, people outside the agent's space and
+  people who did not pick it get told what to do, and nothing reaches the agent.
+- **Messages** go through `triggers::deliver`, headed `[telegram message from <name> <email>, ref <id>]`.
+  When the agent settles (`Supervisor::watch_settled`), the last assistant text after that user message in
+  pi's history goes back to the chat, split to the platform's limit. Messages still queued wait for a later
+  settle (up to an hour). Questions the agent asks meanwhile are pointed out in the chat with a link to the
+  web app, where they are answered.
+- `TUTTOFARE_TELEGRAM_API_URL`, `TUTTOFARE_DISCORD_API_URL` and `TUTTOFARE_SLACK_API_URL` change the
+  platforms' API bases. Tests use `tests/common/fake_chat.rs` in their place.
+
 ## Checks and commits
 
 ```sh

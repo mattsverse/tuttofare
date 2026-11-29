@@ -9,6 +9,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::agents::Supervisor;
 use crate::auth::setup::SetupGate;
+use crate::channels::Channels;
 use crate::computers::Computers;
 use crate::config::Config;
 use crate::connectors::Connectors;
@@ -30,6 +31,7 @@ pub struct AppState {
     pub scheduler: Scheduler,
     pub computers: Computers,
     pub connectors: Connectors,
+    pub channels: Channels,
 }
 
 impl std::fmt::Debug for AppState {
@@ -54,6 +56,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         .merge(crate::computers::router())
         .merge(crate::connectors::router())
         .merge(crate::skills::router())
+        .merge(crate::channels::router())
 }
 
 pub fn router(state: AppState) -> Router {

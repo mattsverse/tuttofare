@@ -59,6 +59,16 @@ Set `TUTTOFARE_PI_BIN` to use your own pi executable instead of the pinned relea
 - Set the boat client ID (and secret, unless the app was made with `--no-secret`) to let owners connect
   boat.dev by signing in instead of pasting an API key. See [Computers](/docs/computers#boatdev).
 
+## Chat apps
+
+| Variable | Flag | Default |
+| --- | --- | --- |
+| `TUTTOFARE_TELEGRAM_API_URL` | `--telegram-api-url` | `https://api.telegram.org` |
+| `TUTTOFARE_DISCORD_API_URL` | `--discord-api-url` | `https://discord.com/api/v10` |
+| `TUTTOFARE_SLACK_API_URL` | `--slack-api-url` | `https://slack.com/api` |
+
+Only change these to point at a proxy or a test server. See [Chat apps](/docs/chat-apps).
+
 ## Files in the data directory
 
 | Path | What |

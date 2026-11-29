@@ -4,6 +4,7 @@ import { ChevronDownIcon, XIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { AgentAvatar } from '@/components/AgentAvatar'
 import { AgentComputer } from '@/components/AgentComputer'
+import { AgentChannels } from '@/components/AgentChannels'
 import { AgentConnectors } from '@/components/AgentConnectors'
 import { AgentSkills } from '@/components/AgentSkills'
 import { AgentFields } from '@/components/AgentFields'
@@ -97,6 +98,10 @@ function PanelBody({
 
             <section className="mt-8">
               <AgentSkills agentId={agent.id} />
+            </section>
+
+            <section className="mt-8">
+              <AgentChannels agentId={agent.id} />
             </section>
 
             <section className="mt-8">

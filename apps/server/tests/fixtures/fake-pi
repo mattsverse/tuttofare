@@ -7,7 +7,7 @@
 # "save-skill" calls save_skill the same way. Extension commands ("/…") are logged to
 # $HOME/commands and handled without a run, as pi does.
 #
-# get_messages returns a fixed user message, then fake pi's last reply when it has one.
+# get_messages returns a fixed user message, then fake pi's last prompt and reply when it has one.
 #
 # Command keys arrive sorted (`id`, `message`, ..., `type`), which the sed patterns rely on.
 
@@ -19,6 +19,7 @@ printf '%s\n' "${TUTTOFARE_MCP_TOKEN:-}" > "$HOME/mcp-token"
 printf '%s\n' "${TUTTOFARE_SCREEN_IMAGES:-}" > "$HOME/screen-images"
 echo "fake pi ready" >&2
 last=""
+lastprompt=""
 
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
@@ -64,6 +65,7 @@ while IFS= read -r line; do
       printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"echo: %s"}}\n' "$message"
       printf '{"type":"message_end","message":{"role":"assistant"}}\n'
       last="echo: $message"
+      lastprompt="$message"
       printf '{"type":"agent_settled","aborted":false}\n'
       ;;
     get_state)
@@ -75,7 +77,7 @@ while IFS= read -r line; do
     get_messages)
       reply=""
       if [ -n "$last" ]; then
-        reply=$(printf ',{"role":"assistant","content":[{"type":"text","text":"%s"}]}' "$last")
+        reply=$(printf ',{"role":"user","content":[{"type":"text","text":"%s"}]},{"role":"assistant","content":[{"type":"text","text":"%s"}]}' "$lastprompt" "$last")
       fi
       printf '{"id":"%s","type":"response","command":"get_messages","success":true,"data":{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}%s]}}\n' "$id" "$reply"
       ;;

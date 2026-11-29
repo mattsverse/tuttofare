@@ -49,6 +49,15 @@ export type Agent = {
     updated_at: number;
 };
 
+/**
+ * An agent's bots, and whether the signed-in person picked the agent to talk to on their linked
+ * accounts.
+ */
+export type AgentChannels = {
+    channels: Array<Channel>;
+    picked: boolean;
+};
+
 export type AgentConnectors = {
     connector_ids: Array<string>;
 };
@@ -199,6 +208,62 @@ export type CatalogInput = {
     placeholder?: string | null;
     required: boolean;
     title: string;
+};
+
+/**
+ * An agent's bot on one platform.
+ */
+export type Channel = {
+    /**
+     * How people find the bot, such as `@scout_bot`.
+     */
+    bot_name: string;
+    /**
+     * Opens a chat with the bot (Telegram) or adds it to a server (Discord), when there is one.
+     */
+    bot_url?: string | null;
+    created_at: number;
+    error?: string | null;
+    kind: ChannelKind;
+    state: ChannelState;
+    updated_at: number;
+};
+
+/**
+ * A chat platform.
+ */
+export type ChannelKind = 'telegram' | 'discord' | 'slack';
+
+/**
+ * Whether a bot is connected to its platform right now.
+ */
+export type ChannelState = 'connecting' | 'connected' | 'error';
+
+/**
+ * A person's linked account on a chat platform.
+ */
+export type ChatAccount = {
+    created_at: number;
+    /**
+     * Their name on the platform when they linked.
+     */
+    display_name: string;
+    kind: ChannelKind;
+};
+
+/**
+ * A one-time code that links the chat account which sends it to an agent's bot.
+ */
+export type ChatLinkCode = {
+    /**
+     * Shown as `XXXX-XXXX`. Send it as is, as `link XXXX-XXXX`, or as `/start XXXXXXXX`.
+     */
+    code: string;
+    expires_at: number;
+};
+
+export type ChatPick = {
+    picked: boolean;
 };
 
 export type CheckConnectorResponse = {
@@ -934,6 +999,21 @@ export type SessionResponse = {
     user: User;
 };
 
+/**
+ * A bot's tokens. They are checked with the platform before they are stored, and never returned.
+ */
+export type SetChannelRequest = {
+    /**
+     * Slack only: an app-level token (`xapp-…`) with `connections:write`, for Socket Mode.
+     */
+    app_token?: string | null;
+    /**
+     * Telegram: the token from `@BotFather`. Discord: the bot token. Slack: the bot token
+     * (`xoxb-…`).
+     */
+    token: string;
+};
+
 export type SetDefaultComputerProviderRequest = {
     provider: ComputerProviderKind;
 };
@@ -1505,6 +1585,112 @@ export type AbortAgentResponses = {
 };
 
 export type AbortAgentResponse = AbortAgentResponses[keyof AbortAgentResponses];
+
+export type ListAgentChannelsData = {
+    body?: never;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/channels';
+};
+
+export type ListAgentChannelsErrors = {
+    404: Problem;
+};
+
+export type ListAgentChannelsError = ListAgentChannelsErrors[keyof ListAgentChannelsErrors];
+
+export type ListAgentChannelsResponses = {
+    200: AgentChannels;
+};
+
+export type ListAgentChannelsResponse = ListAgentChannelsResponses[keyof ListAgentChannelsResponses];
+
+export type DeleteAgentChannelData = {
+    body?: never;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+        kind: ChannelKind;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/channels/{kind}';
+};
+
+export type DeleteAgentChannelErrors = {
+    404: Problem;
+};
+
+export type DeleteAgentChannelError = DeleteAgentChannelErrors[keyof DeleteAgentChannelErrors];
+
+export type DeleteAgentChannelResponses = {
+    204: void;
+};
+
+export type DeleteAgentChannelResponse = DeleteAgentChannelResponses[keyof DeleteAgentChannelResponses];
+
+export type SetAgentChannelData = {
+    body: SetChannelRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+        kind: ChannelKind;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/channels/{kind}';
+};
+
+export type SetAgentChannelErrors = {
+    /**
+     * The platform refused the tokens
+     */
+    400: Problem;
+    404: Problem;
+    /**
+     * The bot already answers for another agent
+     */
+    409: Problem;
+};
+
+export type SetAgentChannelError = SetAgentChannelErrors[keyof SetAgentChannelErrors];
+
+export type SetAgentChannelResponses = {
+    200: Channel;
+};
+
+export type SetAgentChannelResponse = SetAgentChannelResponses[keyof SetAgentChannelResponses];
+
+export type SetAgentChatPickData = {
+    body: ChatPick;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/chat-pick';
+};
+
+export type SetAgentChatPickErrors = {
+    404: Problem;
+};
+
+export type SetAgentChatPickError = SetAgentChatPickErrors[keyof SetAgentChatPickErrors];
+
+export type SetAgentChatPickResponses = {
+    200: ChatPick;
+};
+
+export type SetAgentChatPickResponse = SetAgentChatPickResponses[keyof SetAgentChatPickResponses];
 
 export type DeleteComputerData = {
     body?: never;
@@ -2529,6 +2715,53 @@ export type SignUpResponses = {
 };
 
 export type SignUpResponse = SignUpResponses[keyof SignUpResponses];
+
+export type ListChatAccountsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/chat-accounts';
+};
+
+export type ListChatAccountsResponses = {
+    200: Array<ChatAccount>;
+};
+
+export type ListChatAccountsResponse = ListChatAccountsResponses[keyof ListChatAccountsResponses];
+
+export type CreateChatLinkCodeData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/chat-accounts/link-code';
+};
+
+export type CreateChatLinkCodeResponses = {
+    201: ChatLinkCode;
+};
+
+export type CreateChatLinkCodeResponse = CreateChatLinkCodeResponses[keyof CreateChatLinkCodeResponses];
+
+export type UnlinkChatAccountData = {
+    body?: never;
+    path: {
+        kind: ChannelKind;
+    };
+    query?: never;
+    url: '/api/v1/chat-accounts/{kind}';
+};
+
+export type UnlinkChatAccountErrors = {
+    404: Problem;
+};
+
+export type UnlinkChatAccountError = UnlinkChatAccountErrors[keyof UnlinkChatAccountErrors];
+
+export type UnlinkChatAccountResponses = {
+    204: void;
+};
+
+export type UnlinkChatAccountResponse = UnlinkChatAccountResponses[keyof UnlinkChatAccountResponses];
 
 export type ComputerProviderOAuthCallbackData = {
     body?: never;
