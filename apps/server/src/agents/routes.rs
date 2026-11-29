@@ -245,6 +245,7 @@ async fn list_agents(
         (status = CREATED, body = Agent),
         (status = BAD_REQUEST, body = Problem),
         (status = NOT_FOUND, body = Problem),
+        (status = SERVICE_UNAVAILABLE, body = Problem, description = "The space's secret manager cannot be read"),
     )
 )]
 async fn create_agent(
@@ -268,7 +269,7 @@ async fn create_agent(
             body.max_subagents.unwrap_or(super::DEFAULT_MAX_SUBAGENTS),
         )?,
     };
-    crate::providers::check_model(&state.db, &space_id, &fields.model).await?;
+    crate::providers::check_model(&state.secrets, &state.db, &space_id, &fields.model).await?;
     let desired = if body.start {
         DesiredState::Running
     } else {
@@ -311,6 +312,7 @@ async fn get_agent(
         (status = OK, body = Agent),
         (status = BAD_REQUEST, body = Problem),
         (status = NOT_FOUND, body = Problem),
+        (status = SERVICE_UNAVAILABLE, body = Problem, description = "The space's secret manager cannot be read"),
     )
 )]
 async fn update_agent(
@@ -336,7 +338,8 @@ async fn update_agent(
     }
     if let Some(model) = body.model {
         agent.model = super::validate_model(&model)?;
-        crate::providers::check_model(&state.db, &agent.space_id, &agent.model).await?;
+        crate::providers::check_model(&state.secrets, &state.db, &agent.space_id, &agent.model)
+            .await?;
     }
     if let Some(instructions) = body.instructions {
         agent.instructions = super::validate_instructions(&instructions)?;

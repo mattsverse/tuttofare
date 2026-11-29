@@ -2,7 +2,7 @@
 title: Skills
 description: "Teach agents how to do a kind of task, and let them save what they learn."
 group: Use
-order: 5
+order: 6
 ---
 
 A skill is a set of instructions for a kind of task, such as how to ship a release or write the weekly

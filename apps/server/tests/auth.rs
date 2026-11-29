@@ -23,7 +23,7 @@ use tuttofare_server::config::{ComputerArgs, Config, RuntimeArgs};
 use tuttofare_server::connectors::Connectors;
 use tuttofare_server::db::Db;
 use tuttofare_server::runtime::Runtime;
-use tuttofare_server::secrets::Cipher;
+use tuttofare_server::secrets::{Cipher, Secrets};
 use tuttofare_server::triggers::Scheduler;
 
 const ORIGIN: &str = "http://127.0.0.1:8888";
@@ -52,18 +52,20 @@ async fn test_app() -> TestApp {
         }),
     );
     let connectors = Connectors::new(db.clone(), Cipher::random(), ORIGIN).unwrap();
+    let secrets = Secrets::new(db.clone(), Cipher::random()).unwrap();
     let state = AppState {
         db: db.clone(),
         config: Config::new(ORIGIN),
         setup: SetupGate::with_token(SETUP_TOKEN.into()),
         cipher: Cipher::random(),
+        secrets: secrets.clone(),
         agents: Supervisor::new(
             db.clone(),
             Runtime::new(RuntimeArgs {
                 runtime_dir: dir.path().join("runtimes"),
                 pi_bin: None,
             }),
-            Cipher::random(),
+            secrets,
             Scheduler::new(),
             computers.clone(),
             connectors.clone(),

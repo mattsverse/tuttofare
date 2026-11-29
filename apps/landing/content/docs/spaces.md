@@ -2,7 +2,7 @@
 title: Spaces and people
 description: "Share agents with other people, who can do what, and how invites work."
 group: Use
-order: 7
+order: 8
 ---
 
 A space owns agents, connectors, secrets, model providers and computer settings. The first account gets a

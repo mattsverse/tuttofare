@@ -25,8 +25,9 @@ use super::tools::{self, ToolCall};
 use crate::computers::{self, Computers};
 use crate::connectors::Connectors;
 use crate::db::Db;
+use crate::error::ApiError;
 use crate::runtime::{DIALOG_METHODS, PiProcess, RpcError, Runtime, SpawnOptions};
-use crate::secrets::{self, Cipher};
+use crate::secrets::Secrets;
 use crate::skills;
 use crate::time::now_millis;
 use crate::triggers::Scheduler;
@@ -187,7 +188,8 @@ impl std::fmt::Debug for Supervisor {
 struct Inner {
     db: Db,
     runtime: Runtime,
-    cipher: Cipher,
+    /// Where agents' secrets come from.
+    secrets: Secrets,
     /// Woken when an agent changes its own schedules.
     scheduler: Scheduler,
     /// Answers the computer tools of agents that have a computer.
@@ -314,7 +316,7 @@ impl Supervisor {
     pub fn new(
         db: Db,
         runtime: Runtime,
-        cipher: Cipher,
+        secrets: Secrets,
         scheduler: Scheduler,
         computers: Computers,
         connectors: Connectors,
@@ -327,7 +329,7 @@ impl Supervisor {
             inner: Arc::new(Inner {
                 db,
                 runtime,
-                cipher,
+                secrets,
                 scheduler,
                 computers,
                 connectors,
@@ -498,6 +500,11 @@ impl Supervisor {
     }
 
     #[must_use]
+    pub fn secrets(&self) -> &Secrets {
+        &self.inner.secrets
+    }
+
+    #[must_use]
     pub fn db(&self) -> &Db {
         &self.inner.db
     }
@@ -657,7 +664,7 @@ impl Supervisor {
     /// # Errors
     ///
     /// When the agents cannot be read from the database.
-    pub async fn resume_all(&self) -> Result<usize, crate::error::ApiError> {
+    pub async fn resume_all(&self) -> Result<usize, ApiError> {
         let ids = super::running_ids(&self.inner.db).await?;
         for id in &ids {
             self.start(id).await;
@@ -801,6 +808,14 @@ async fn supervise(
             handle.update(stopped);
             return;
         }
+    }
+}
+
+/// Why a launch failed, for the agent's status: the reason, not just the error's code.
+fn launch_error(error: ApiError) -> String {
+    match error {
+        ApiError::Unavailable(_, detail) => detail,
+        other => other.to_string(),
     }
 }
 
@@ -953,13 +968,17 @@ impl Inner {
         let Some(agent) = super::get(&self.db, id).await.map_err(|e| e.to_string())? else {
             return Ok(None);
         };
-        let mut env = secrets::environment(&self.db, &self.cipher, &agent.space_id)
+        // Without its secrets, or its endpoint's key, the agent does not start: it waits and
+        // tries again.
+        let mut env = self
+            .secrets
+            .environment(&agent.space_id)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(launch_error)?;
         let (models_json, provider_env) =
-            crate::providers::agent_config(&self.db, &self.cipher, &agent.space_id, &agent.model)
+            crate::providers::agent_config(&self.db, &agent.space_id, &agent.model, &env)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(launch_error)?;
         env.extend(provider_env);
         let (mcp_json, connector_env) = self
             .connectors

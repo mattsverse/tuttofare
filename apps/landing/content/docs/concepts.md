@@ -22,7 +22,8 @@ directory, and its conversation history. A restart resumes the conversation.
 ## Secret
 
 A secret is an environment variable given to a space's agents when they start, such as
-`ANTHROPIC_API_KEY`. Values are encrypted at rest and can be replaced but never read back.
+`ANTHROPIC_API_KEY`. A space keeps its secrets on the server, encrypted and never read back, or reads them
+from Infisical. [More on secrets](/docs/secrets).
 
 ## Provider
 

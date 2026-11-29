@@ -6,6 +6,7 @@
     reason = "each test binary uses a different subset of the helpers"
 )]
 pub(crate) mod fake_boat;
+pub(crate) mod fake_infisical;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,7 +25,7 @@ use tuttofare_server::config::{ComputerArgs, Config, RuntimeArgs};
 use tuttofare_server::connectors::Connectors;
 use tuttofare_server::db::Db;
 use tuttofare_server::runtime::Runtime;
-use tuttofare_server::secrets::Cipher;
+use tuttofare_server::secrets::{Cipher, Secrets};
 use tuttofare_server::triggers::Scheduler;
 
 const ORIGIN: &str = "http://127.0.0.1:8888";
@@ -77,13 +78,14 @@ async fn build(boat_sign_in: bool) -> TestApp {
         }),
     );
     let connectors = Connectors::new(db.clone(), cipher.clone(), ORIGIN).unwrap();
+    let secrets = Secrets::new(db.clone(), cipher.clone()).unwrap();
     let agents = Supervisor::new(
         db.clone(),
         Runtime::new(RuntimeArgs {
             runtime_dir: dir.path().join("runtimes"),
             pi_bin: Some(fake_pi),
         }),
-        cipher.clone(),
+        secrets.clone(),
         scheduler.clone(),
         computers.clone(),
         connectors.clone(),
@@ -95,6 +97,7 @@ async fn build(boat_sign_in: bool) -> TestApp {
         config: Config::new(ORIGIN),
         setup: SetupGate::with_token(SETUP_TOKEN.into()),
         cipher,
+        secrets,
         agents: agents.clone(),
         scheduler,
         computers: computers.clone(),
@@ -251,6 +254,31 @@ impl TestApp {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// Stores a secret of the first user's space.
+    pub(crate) async fn put_secret(&self, name: &str, value: &str) {
+        let (status, body) = self
+            .call(
+                "PUT",
+                &self.s(&format!("/secrets/{name}")),
+                Some(json!({"value": value})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Creates an agent on `model` without adding any secret.
+    pub(crate) async fn create_agent_on(&self, model: &str) -> String {
+        let (status, agent) = self
+            .call(
+                "POST",
+                &self.s("/agents"),
+                Some(json!({"name": "Scout", "model": model, "instructions": "Be brief."})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{agent}");
+        agent["id"].as_str().unwrap().to_owned()
     }
 
     pub(crate) async fn create_agent(&self) -> String {

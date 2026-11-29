@@ -565,6 +565,17 @@ pub(crate) async fn running_ids(db: &Db) -> ApiResult<Vec<String>> {
     .await?)
 }
 
+/// Ids of the space's agents that should be running, sub-agents included, oldest first.
+pub(crate) async fn running_ids_in_space(db: &Db, space_id: &str) -> ApiResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM agents WHERE space_id = $1 AND desired_state = 'running' \
+         ORDER BY created_at",
+    )
+    .bind(space_id)
+    .fetch_all(db.pool())
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

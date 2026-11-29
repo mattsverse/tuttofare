@@ -106,7 +106,7 @@ export const zCreateComputerRequest = z.object({
 });
 
 export const zCreateCustomProviderRequest = z.object({
-    api_key: z.nullish(z.string()),
+    api_key_secret: z.nullish(z.string()),
     base_url: z.string(),
     models: z.optional(z.array(z.string())),
     name: z.string(),
@@ -123,9 +123,9 @@ export const zCreateSkillRequest = z.object({
  * An OpenAI-compatible endpoint. The key is never returned.
  */
 export const zCustomProvider = z.object({
+    api_key_secret: z.nullish(z.string()),
     base_url: z.string(),
     created_at: z.int(),
-    has_api_key: z.boolean(),
     id: z.string(),
     models: z.array(z.string()),
     name: z.string(),
@@ -192,6 +192,17 @@ export const zCreateConnectorRequest = z.object({
 export const zHealth = z.object({
     status: z.string(),
     version: z.string()
+});
+
+/**
+ * Where a space's secrets are in Infisical. Holds no secret.
+ */
+export const zInfisicalConfig = z.object({
+    client_id: z.string(),
+    environment: z.string(),
+    project_id: z.string(),
+    secret_path: z.string(),
+    site_url: z.string()
 });
 
 /**
@@ -288,11 +299,12 @@ export const zModelOption = z.object({
 });
 
 /**
- * Where to look for models: a URL and key, or a saved endpoint's (its stored key is used when
- * `api_key` is omitted).
+ * Where to look for models: a URL and a key, or a saved endpoint's. The key is `api_key` when
+ * given, else the value of the space's secret `api_key_secret`, else the saved endpoint's.
  */
 export const zProbeModelsRequest = z.object({
     api_key: z.nullish(z.string()),
+    api_key_secret: z.nullish(z.string()),
     base_url: z.nullish(z.string()),
     custom_provider_id: z.nullish(z.string())
 });
@@ -327,13 +339,21 @@ export const zProviderOption = z.object({
     name: z.string()
 });
 
-export const zProvidersResponse = z.object({
-    catalog_error: z.nullish(z.string()),
-    providers: z.array(zProviderOption)
-});
-
 export const zPutSecretRequest = z.object({
     value: z.string()
+});
+
+/**
+ * An Infisical project, read as a machine identity with Universal Auth.
+ */
+export const zPutSecretSourceRequest = z.object({
+    client_id: z.string(),
+    client_secret: z.nullish(z.string()),
+    environment: z.string(),
+    kind: z.enum(['infisical']),
+    project_id: z.string(),
+    secret_path: z.optional(z.string()),
+    site_url: z.optional(z.string())
 });
 
 export const zRole = z.enum(['admin', 'member']);
@@ -411,9 +431,35 @@ export const zComputerResponse = z.object({
  * A secret's metadata. The value is never returned.
  */
 export const zSecret = z.object({
-    created_at: z.int(),
+    created_at: z.nullish(z.int()),
     name: z.string(),
-    updated_at: z.int()
+    updated_at: z.nullish(z.int())
+});
+
+/**
+ * Where the space's agents get their secrets.
+ */
+export const zSecretSourceKind = z.enum(['local', 'infisical']);
+
+export const zProvidersResponse = z.object({
+    catalog_error: z.nullish(z.string()),
+    providers: z.array(zProviderOption),
+    secret_source: zSecretSourceKind,
+    secret_source_error: z.nullish(z.string())
+});
+
+/**
+ * The space's source, as owners see it. Credentials are never returned.
+ */
+export const zSecretSource = z.object({
+    infisical: z.nullish(zInfisicalConfig),
+    kind: zSecretSourceKind,
+    updated_at: z.nullish(z.int())
+});
+
+export const zPutSecretSourceResponse = z.object({
+    deleted_local_secrets: z.int().check(z.gte(0)),
+    source: zSecretSource
 });
 
 export const zSendMessageRequest = z.object({
@@ -471,6 +517,23 @@ export const zSkill = z.object({
     name: z.string(),
     space_id: z.string(),
     updated_at: z.int()
+});
+
+/**
+ * A secret of an external source that agents do not get, and why.
+ */
+export const zSkippedSecret = z.object({
+    name: z.string(),
+    reason: z.string()
+});
+
+/**
+ * The space's secrets for agents and where they come from.
+ */
+export const zSecretList = z.object({
+    secrets: z.array(zSecret),
+    skipped: z.array(zSkippedSecret),
+    source: zSecretSourceKind
 });
 
 export const zSpaceRequest = z.object({
@@ -647,10 +710,11 @@ export const zUpdateConnectorRequest = z.object({
 });
 
 /**
- * Changes to an endpoint. Omitted fields keep their value; an empty `api_key` removes the key.
+ * Changes to an endpoint. Omitted fields keep their value; an empty `api_key_secret` removes the
+ * key.
  */
 export const zUpdateCustomProviderRequest = z.object({
-    api_key: z.nullish(z.string()),
+    api_key_secret: z.nullish(z.string()),
     base_url: z.nullish(z.string()),
     models: z.nullish(z.array(z.string())),
     name: z.nullish(z.string())
@@ -1238,11 +1302,31 @@ export const zListProvidersPath = z.object({
 
 export const zListProvidersResponse = zProvidersResponse;
 
+export const zDeleteSecretSourcePath = z.object({
+    space_id: z.string()
+});
+
+export const zDeleteSecretSourceResponse = z.void();
+
+export const zGetSecretSourcePath = z.object({
+    space_id: z.string()
+});
+
+export const zGetSecretSourceResponse = zSecretSource;
+
+export const zPutSecretSourceBody = zPutSecretSourceRequest;
+
+export const zPutSecretSourcePath = z.object({
+    space_id: z.string()
+});
+
+export const zPutSecretSourceResponse2 = zPutSecretSourceResponse;
+
 export const zListSecretsPath = z.object({
     space_id: z.string()
 });
 
-export const zListSecretsResponse = z.array(zSecret);
+export const zListSecretsResponse = zSecretList;
 
 export const zDeleteSecretPath = z.object({
     space_id: z.string(),

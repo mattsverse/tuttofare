@@ -403,7 +403,11 @@ export type CreateConnectorRequest = {
 };
 
 export type CreateCustomProviderRequest = {
-    api_key?: string | null;
+    /**
+     * The space's secret that holds the key, such as `OLLAMA_API_KEY`. Omit it, or leave it
+     * empty, for servers without keys.
+     */
+    api_key_secret?: string | null;
     base_url: string;
     models?: Array<string>;
     name: string;
@@ -465,11 +469,15 @@ export type CreatedSpaceInvite = {
  */
 export type CustomProvider = {
     /**
+     * The space's secret that holds the key, such as `OLLAMA_API_KEY`. `None` for servers
+     * without keys.
+     */
+    api_key_secret?: string | null;
+    /**
      * Base URL of the OpenAI-compatible API, such as `http://localhost:11434/v1`.
      */
     base_url: string;
     created_at: number;
-    has_api_key: boolean;
     id: string;
     /**
      * Model ids agents may choose.
@@ -501,6 +509,33 @@ export type HeaderInput = {
 export type Health = {
     status: string;
     version: string;
+};
+
+/**
+ * Where a space's secrets are in Infisical. Holds no secret.
+ */
+export type InfisicalConfig = {
+    /**
+     * The machine identity's Universal Auth client ID.
+     */
+    client_id: string;
+    /**
+     * The environment's slug, such as `prod`.
+     */
+    environment: string;
+    /**
+     * The project's id (Project Settings).
+     */
+    project_id: string;
+    /**
+     * The folder, such as `/` or `/agents`. Subfolders are not read.
+     */
+    secret_path: string;
+    /**
+     * Infisical's address, such as `https://app.infisical.com`, `https://eu.infisical.com` or a
+     * self-hosted instance.
+     */
+    site_url: string;
 };
 
 /**
@@ -596,11 +631,12 @@ export type ModelOption = {
 };
 
 /**
- * Where to look for models: a URL and key, or a saved endpoint's (its stored key is used when
- * `api_key` is omitted).
+ * Where to look for models: a URL and a key, or a saved endpoint's. The key is `api_key` when
+ * given, else the value of the space's secret `api_key_secret`, else the saved endpoint's.
  */
 export type ProbeModelsRequest = {
     api_key?: string | null;
+    api_key_secret?: string | null;
     base_url?: string | null;
     custom_provider_id?: string | null;
 };
@@ -656,10 +692,50 @@ export type ProvidersResponse = {
      */
     catalog_error?: string | null;
     providers: Array<ProviderOption>;
+    /**
+     * Where the space keeps the secrets built-in providers' keys are read from. Keys of an
+     * external source are added there, not in Tuttofare.
+     */
+    secret_source: SecretSourceKind;
+    /**
+     * Set when the space's secret manager could not be read; built-in providers then show as not
+     * connected.
+     */
+    secret_source_error?: string | null;
 };
 
 export type PutSecretRequest = {
     value: string;
+};
+
+/**
+ * An Infisical project, read as a machine identity with Universal Auth.
+ */
+export type PutSecretSourceRequest = {
+    client_id: string;
+    /**
+     * The identity's client secret. Omit it to keep the one already stored.
+     */
+    client_secret?: string | null;
+    environment: string;
+    kind: 'infisical';
+    project_id: string;
+    /**
+     * Defaults to `/`.
+     */
+    secret_path?: string;
+    /**
+     * Defaults to `https://app.infisical.com`.
+     */
+    site_url?: string;
+};
+
+export type PutSecretSourceResponse = {
+    /**
+     * How many of the space's local secrets were deleted, now that the source holds them.
+     */
+    deleted_local_secrets: number;
+    source: SecretSource;
 };
 
 export type Role = 'admin' | 'member';
@@ -678,13 +754,46 @@ export type ScreenKind = 'vnc' | 'embed';
  * A secret's metadata. The value is never returned.
  */
 export type Secret = {
-    created_at: number;
+    /**
+     * `None` when the source does not say, as for secrets Infisical imports from elsewhere.
+     */
+    created_at?: number | null;
     /**
      * The environment variable agents see, such as `ANTHROPIC_API_KEY`.
      */
     name: string;
-    updated_at: number;
+    updated_at?: number | null;
 };
+
+/**
+ * The space's secrets for agents and where they come from.
+ */
+export type SecretList = {
+    secrets: Array<Secret>;
+    /**
+     * Secrets of an external source that agents do not get, such as `PATH` or a name that is not
+     * an environment variable. Always empty for `local`.
+     */
+    skipped: Array<SkippedSecret>;
+    source: SecretSourceKind;
+};
+
+/**
+ * The space's source, as owners see it. Credentials are never returned.
+ */
+export type SecretSource = {
+    infisical?: InfisicalConfig | null;
+    kind: SecretSourceKind;
+    /**
+     * When the source was connected or last changed; `None` for `local`.
+     */
+    updated_at?: number | null;
+};
+
+/**
+ * Where the space's agents get their secrets.
+ */
+export type SecretSourceKind = 'local' | 'infisical';
 
 export type SendMessageRequest = {
     message: string;
@@ -787,6 +896,14 @@ export type Skill = {
     name: string;
     space_id: string;
     updated_at: number;
+};
+
+/**
+ * A secret of an external source that agents do not get, and why.
+ */
+export type SkippedSecret = {
+    name: string;
+    reason: string;
 };
 
 /**
@@ -987,10 +1104,11 @@ export type UpdateConnectorRequest = {
 };
 
 /**
- * Changes to an endpoint. Omitted fields keep their value; an empty `api_key` removes the key.
+ * Changes to an endpoint. Omitted fields keep their value; an empty `api_key_secret` removes the
+ * key.
  */
 export type UpdateCustomProviderRequest = {
-    api_key?: string | null;
+    api_key_secret?: string | null;
     base_url?: string | null;
     models?: Array<string> | null;
     name?: string | null;
@@ -1138,6 +1256,10 @@ export type UpdateAgentData = {
 export type UpdateAgentErrors = {
     400: Problem;
     404: Problem;
+    /**
+     * The space's secret manager cannot be read
+     */
+    503: Problem;
 };
 
 export type UpdateAgentError = UpdateAgentErrors[keyof UpdateAgentErrors];
@@ -2491,6 +2613,10 @@ export type CreateAgentData = {
 export type CreateAgentErrors = {
     400: Problem;
     404: Problem;
+    /**
+     * The space's secret manager cannot be read
+     */
+    503: Problem;
 };
 
 export type CreateAgentError = CreateAgentErrors[keyof CreateAgentErrors];
@@ -2805,6 +2931,10 @@ export type ProbeModelsErrors = {
     400: Problem;
     403: Problem;
     404: Problem;
+    /**
+     * The space's secret manager cannot be read
+     */
+    503: Problem;
 };
 
 export type ProbeModelsError = ProbeModelsErrors[keyof ProbeModelsErrors];
@@ -2978,6 +3108,79 @@ export type ListProvidersResponses = {
 
 export type ListProvidersResponse = ListProvidersResponses[keyof ListProvidersResponses];
 
+export type DeleteSecretSourceData = {
+    body?: never;
+    path: {
+        space_id: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/secret-source';
+};
+
+export type DeleteSecretSourceErrors = {
+    403: Problem;
+    /**
+     * No secret manager is connected
+     */
+    404: Problem;
+};
+
+export type DeleteSecretSourceError = DeleteSecretSourceErrors[keyof DeleteSecretSourceErrors];
+
+export type DeleteSecretSourceResponses = {
+    204: void;
+};
+
+export type DeleteSecretSourceResponse = DeleteSecretSourceResponses[keyof DeleteSecretSourceResponses];
+
+export type GetSecretSourceData = {
+    body?: never;
+    path: {
+        space_id: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/secret-source';
+};
+
+export type GetSecretSourceErrors = {
+    403: Problem;
+    404: Problem;
+};
+
+export type GetSecretSourceError = GetSecretSourceErrors[keyof GetSecretSourceErrors];
+
+export type GetSecretSourceResponses = {
+    200: SecretSource;
+};
+
+export type GetSecretSourceResponse = GetSecretSourceResponses[keyof GetSecretSourceResponses];
+
+export type PutSecretSourceData = {
+    body: PutSecretSourceRequest;
+    path: {
+        space_id: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/secret-source';
+};
+
+export type PutSecretSourceErrors = {
+    /**
+     * Invalid settings, or the manager refused them
+     */
+    400: Problem;
+    403: Problem;
+    404: Problem;
+};
+
+export type PutSecretSourceError = PutSecretSourceErrors[keyof PutSecretSourceErrors];
+
+export type PutSecretSourceResponses = {
+    200: PutSecretSourceResponse;
+};
+
+export type PutSecretSourceResponse2 = PutSecretSourceResponses[keyof PutSecretSourceResponses];
+
 export type ListSecretsData = {
     body?: never;
     path: {
@@ -2990,12 +3193,16 @@ export type ListSecretsData = {
 export type ListSecretsErrors = {
     403: Problem;
     404: Problem;
+    /**
+     * The space's secret manager cannot be read
+     */
+    503: Problem;
 };
 
 export type ListSecretsError = ListSecretsErrors[keyof ListSecretsErrors];
 
 export type ListSecretsResponses = {
-    200: Array<Secret>;
+    200: SecretList;
 };
 
 export type ListSecretsResponse = ListSecretsResponses[keyof ListSecretsResponses];
@@ -3017,6 +3224,10 @@ export type DeleteSecretErrors = {
     400: Problem;
     403: Problem;
     404: Problem;
+    /**
+     * The space reads its secrets from a secret manager
+     */
+    409: Problem;
 };
 
 export type DeleteSecretError = DeleteSecretErrors[keyof DeleteSecretErrors];
@@ -3044,6 +3255,10 @@ export type PutSecretErrors = {
     400: Problem;
     403: Problem;
     404: Problem;
+    /**
+     * The space reads its secrets from a secret manager
+     */
+    409: Problem;
 };
 
 export type PutSecretError = PutSecretErrors[keyof PutSecretErrors];
