@@ -1,17 +1,19 @@
 import { MarkdownDocument } from '@comark/react'
 import type { ElementNode, MarkdownDocument as Document } from 'comark'
 import { Suspense, use, useDeferredValue, useMemo } from 'react'
-import { parseMarkdown } from '@/lib/markdown'
+import { parsedMarkdown } from '@/lib/markdown'
 import { cn } from '@/lib/utils'
 
 const components = { a: Link, img: Image }
+// One object: Comark re-appends its caret into the tree whenever this prop changes identity.
+const caret = { class: 'markdown-caret' }
 
 /**
  * Renders agent Markdown. While `streaming`, unfinished syntax (an open fence, a half-written `**`) is
  * closed for display and a caret follows the last character.
  */
 export function Markdown({ text, streaming = false, className }: { text: string; streaming?: boolean; className?: string }) {
-  const document = useMemo(() => parseMarkdown(text, { streaming }), [text, streaming])
+  const document = useMemo(() => parsedMarkdown(text, { streaming }), [text, streaming])
   // Keep showing the previous parse while the next chunk's parse resolves, instead of suspending.
   const shown = useDeferredValue(document)
   return (
@@ -22,12 +24,15 @@ export function Markdown({ text, streaming = false, className }: { text: string;
 }
 
 function Rendered({ document, streaming, className }: { document: Promise<Document>; streaming: boolean; className?: string }) {
+  const parsed = use(document)
+  // The parse is cached and Comark appends the streaming caret into the tree it renders.
+  const value = useMemo(() => (streaming ? structuredClone(parsed) : parsed), [parsed, streaming])
   return (
     <MarkdownDocument
-      value={use(document)}
+      value={value}
       components={components}
       streaming={streaming}
-      caret={streaming && { class: 'markdown-caret' }}
+      caret={streaming && caret}
       className={cn('markdown', className)}
     />
   )
