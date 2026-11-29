@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 96691260ff572387c8ccb00dcca9e7e928ed65b6636bbe392b1d42e49a80da41 # shrinks to messages = [Input([5, 1, 0, 0, 0, 0])]
+cc 9c2f758314b8e1bff219fe51b5c181959ab39f62b6a9e945878beedf443397f3 # shrinks to expected = [Pass([82, 70, 66, 32, 48, 48, 51, 46, 48, 48, 55, 10]), Pass([1]), Pass([0]), Input([5, 0, 0, 0, 0, 0])], breaks = []

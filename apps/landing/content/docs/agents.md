@@ -1,0 +1,72 @@
+---
+title: Agents
+description: "Making agents, how they keep running, the questions they ask, and the tools every agent gets."
+group: Use
+order: 1
+---
+
+## Making an agent
+
+An agent has a **name**, a **model** (`provider/model`), optional **instructions** (its standing brief,
+written to `instructions.md` in its home), a **description** and an **avatar**. Make one with **+** in the
+sidebar, or `POST /api/v1/spaces/{space_id}/agents`.
+
+You can change any of these later; changing the model or instructions restarts the agent's process, and the
+conversation carries on. To switch an agent's model or provider, open its details and pick another model under
+**Model**: it saves at once, and the next reply comes from the new model with the whole conversation so far. A
+running agent stops what it was doing when it switches.
+
+## Running, stopping, restarting
+
+Whether an agent should run is stored with it, so it survives restarts:
+
+- When the server starts, it resumes every agent that was running.
+- When the server shuts down, it stops the processes without changing that setting.
+- When a process exits on its own, it restarts with backoff (1 second, doubling up to a minute). The
+  agent's status shows the last error.
+
+Stopping an agent from its panel ends its process until you start it again. Its conversation stays.
+
+## Questions
+
+When an agent needs a decision, it asks with its `ask_user` tool: a choice, a yes or no, a line of text or
+a longer text. The run pauses, the agent shows a question mark in the sidebar, and the question appears in
+the conversation until someone answers it.
+
+## What every agent can do for itself
+
+Besides pi's own tools (files, shell and search in its working directory), each agent gets:
+
+| Tool | What it does |
+| --- | --- |
+| `get_profile`, `set_description`, `set_avatar` | Read and update its own profile. |
+| `list_triggers`, `create_schedule`, `update_schedule`, `delete_schedule` | Manage its own schedules. Webhooks stay yours to change. |
+| `list_agents`, `send_message` | See the other agents of its space and message them. |
+| `spawn_subagent`, `list_subagents`, `message_subagent`, `stop_subagent` | Run helpers. |
+| `ask_user` | Ask a person. |
+
+These tools reach only the agent's own row and triggers, and need no credentials.
+
+## Messages between agents
+
+`send_message` delivers a prompt to another agent of the same space, by id or exact name. The other agent
+sees who sent it, and answers with its own `send_message`. Stopped agents cannot be messaged.
+
+## Sub-agents
+
+An agent can start helpers for work that would block it: `spawn_subagent` takes a task, a prompt and,
+optionally, a name and model, and returns at once. A sub-agent:
+
+- shares the working directory and computer of its parent, and gets its model, instructions, connectors and skills;
+- has the computer tools and `message_parent`, but cannot ask people questions, change its profile or message
+  other agents;
+- reports back each time it settles: its last message is delivered to the parent;
+- stops after 10 minutes idle, and is deleted 10 minutes after reporting unless given new work.
+
+`max_subagents` (default 5, from 0 to 20; 0 turns the tools off) caps how many run at once. Stopping or
+deleting an agent does the same to its sub-agents.
+
+## Where its files are
+
+Each agent has a folder `<data-dir>/agents/<id>/` with `home`, `work` and `sessions`. Its process gets a
+cleared environment: only `PATH`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`, its own `HOME`, and the space's secrets.

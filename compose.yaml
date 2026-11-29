@@ -1,0 +1,14 @@
+# Development Postgres. Tuttofare uses SQLite unless TUTTOFARE_DATABASE_URL points here.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: tuttofare
+      POSTGRES_PASSWORD: tuttofare
+      POSTGRES_DB: tuttofare
+    ports:
+      - "127.0.0.1:${TUTTOFARE_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+volumes:
+  postgres:

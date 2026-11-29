@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e2c0387c23c40c2b849ef3e80d1bb2257699384752201ea08e9f3c0695a7c20d # shrinks to outcomes = [(Some(Unknown("")), 0), (Some(Throttled("", Some(9223372036853408927s))), 13183)]
+cc 660ebedd53565ac8a7bd44898988c9ab3811ce08f93208c8dd16fcf1db9331a8 # shrinks to outcomes = [(Some(Unknown("")), 0), (Some(Throttled("", Some(9223372036853408891s))), 4744)]
+cc 35f0e2ddf7c6a5c2335e9451c4e27cdb1e3d482d0ec0e9e493c6f21e0f48eb47 # shrinks to outcomes = [(Some(Unknown("")), 3572), (Some(Throttled("", Some(10s))), 7101), (Some(Unknown("")), 12328)]
+cc 72bf64c6935bd4c5f86d059f60b4b935c9b205e0f32ff60d22309ce5bc3689dc # shrinks to outcomes = [(Some(Failed("")), 0)]
