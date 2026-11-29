@@ -86,7 +86,7 @@ lint-web:
 fmt:
     cargo fmt
 
-# Everything CI runs (CI splits it into parallel jobs: .github/workflows/ci.yml).
+# Everything CI runs (CI splits it into two parallel jobs: .github/workflows/ci.yml).
 check: lint api-check test build build-landing
 
 # One self-contained binary at target/release/tuttofare with the web app embedded.
