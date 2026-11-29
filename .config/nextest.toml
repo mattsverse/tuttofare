@@ -1,3 +1,7 @@
-# CI sets NEXTEST_PROFILE=ci: report every failing test instead of stopping at the first.
+# CI sets NEXTEST_PROFILE=ci.
 [profile.ci]
+# Report every failing test instead of stopping at the first.
 fail-fast = false
+# Most tests wait on fake servers and processes rather than compute, so run more of them than the
+# runner has cores.
+test-threads = 8
