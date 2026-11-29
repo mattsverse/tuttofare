@@ -9,6 +9,8 @@ import {
   ClockIcon,
   EyeIcon,
   MessageCircleQuestionIcon,
+  MonitorIcon,
+  MousePointerClickIcon,
   ScrollTextIcon,
   SquareIcon,
   WebhookIcon,
@@ -37,6 +39,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { markSeen } from '@/lib/agent-activity'
+import { useCurrentUser } from '@/lib/session'
 import { agentConnection } from '@/lib/agent-connection'
 import { type InputPayload, inputRequestOf } from '@/lib/agui'
 import { formatOutput, summarizeArgs } from '@/lib/chat'
@@ -52,12 +55,18 @@ import {
   TraceLine,
   TraceTitle,
 } from '@/components/ui/trace'
+import { SkillDrafts } from '@/components/SkillDrafts'
 import { SubagentNoteCard } from '@/components/Subagents'
 import { cn } from '@/lib/utils'
 import { SpaceLink } from '@/components/SpaceLink'
 
-export function AgentChat({ agent }: { agent: Agent }) {
+/** `onTakeOver` opens the computer's screen in control, for the agent's `request_takeover`. */
+export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () => void }) {
   const running = agent.status.state === 'running'
+  // Someone else has the computer: only they can hand it back.
+  const me = useCurrentUser()
+  const control = agent.status.control
+  const heldBy = control && control.user_id !== me?.id ? control.user_name : null
   const connection = useMemo(() => agentConnection(agent.id), [agent.id])
   // Triggers announced for messages still streaming, until a snapshot carries them as metadata.
   const [liveTriggers, setLiveTriggers] = useState<ReadonlyMap<string, FiredTrigger>>(() => new Map())
@@ -103,7 +112,7 @@ export function AgentChat({ agent }: { agent: Agent }) {
       {/* The scroller mounts with the first message, not around this placeholder: it counts its
           children, and a placeholder swapped for the whole history reads as new messages arriving,
           which pins the view to the first user message instead of the end. */}
-      {chat.messages.length === 0 && questions.length === 0 && !working ? (
+      {chat.messages.length === 0 && questions.length === 0 && agent.status.skill_drafts.length === 0 && !working ? (
         <div className="m-auto grid max-w-md justify-items-center gap-2 p-4 text-center">
           <AgentAvatar avatar={agent.avatar} className="size-16" />
           <p className="font-medium">{agent.name}</p>
@@ -137,15 +146,19 @@ export function AgentChat({ agent }: { agent: Agent }) {
                 {questions.map((interrupt) =>
                   interrupt.kind === 'generic' ? (
                     <MessageScrollerItem key={interrupt.id} messageId={interrupt.id}>
-                      <QuestionCard
+                      <InputCard
                         request={inputRequestOf(interrupt)}
-                        busy={interrupt.status !== 'pending'}
+                        // Only an answer on its way: a refused one ('error') can be given again.
+                        busy={interrupt.status === 'validating' || interrupt.status === 'staged' || interrupt.status === 'submitting'}
                         onAnswer={(payload) => interrupt.resolveInterrupt(payload)}
                         onDismiss={() => interrupt.cancel()}
+                        onTakeOver={onTakeOver}
+                        heldBy={heldBy}
                       />
                     </MessageScrollerItem>
                   ) : null,
                 )}
+                <SkillDrafts agent={agent} onSend={(text) => void chat.sendMessage(text)} />
                 {working && !runWorking && (
                   <MessageScrollerItem>
                     <Marker role="status">
@@ -394,6 +407,26 @@ function isApproval(request: InputRequest): boolean {
   return request.fields.length > 0 || request.owners_only || Boolean(request.sign_in_connector_id)
 }
 
+/** A question the agent is waiting on: a request to take over its computer, or any other. */
+function InputCard({
+  request,
+  onTakeOver,
+  heldBy,
+  ...props
+}: {
+  request: InputRequest | undefined
+  busy: boolean
+  onAnswer: (payload: InputPayload) => void
+  onDismiss: () => void
+  onTakeOver: () => void
+  heldBy: string | null
+}) {
+  if (request?.kind === 'takeover') {
+    return <TakeoverCard request={request} heldBy={heldBy} onTakeOver={onTakeOver} {...props} />
+  }
+  return <QuestionCard request={request} {...props} />
+}
+
 function QuestionCard({
   request,
   busy,
@@ -466,6 +499,64 @@ function QuestionCard({
           Dismiss
         </button>
         {request.expires_at && <span>Answers itself at {new Date(request.expires_at).toLocaleTimeString()}</span>}
+      </div>
+    </div>
+  )
+}
+
+/** The agent asks a person to take over its computer's screen (`request_takeover`). */
+function TakeoverCard({
+  request,
+  busy,
+  heldBy,
+  onAnswer,
+  onDismiss,
+  onTakeOver,
+}: {
+  request: InputRequest
+  busy: boolean
+  /** Who else has control of the computer, if anyone: only they can be done with it. */
+  heldBy: string | null
+  onAnswer: (payload: InputPayload) => void
+  onDismiss: () => void
+  onTakeOver: () => void
+}) {
+  const [note, setNote] = useState('')
+  return (
+    <div className="grid gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+      <p className="flex items-start gap-2 font-medium">
+        <MonitorIcon className="mt-0.5 size-4 shrink-0 text-amber-500" />
+        <span>The agent needs you to take over its computer.</span>
+      </p>
+      <p className="whitespace-pre-wrap">{request.title}</p>
+      <form
+        className="grid gap-2"
+        onSubmit={(event) => {
+          event.preventDefault()
+          onAnswer({ value: note })
+        }}
+      >
+        <Input
+          value={note}
+          placeholder="Note for the agent when you are done (optional)"
+          aria-label="Note for the agent"
+          onChange={(event) => setNote(event.target.value)}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" disabled={heldBy != null} onClick={onTakeOver}>
+            <MousePointerClickIcon /> Take control
+          </Button>
+          <Button type="submit" size="sm" variant="outline" disabled={busy || heldBy != null}>
+            Done
+          </Button>
+        </div>
+        {heldBy && <p className="text-xs text-muted-foreground">{heldBy} has control of the computer now.</p>}
+      </form>
+      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+        <button type="button" className="underline underline-offset-4 hover:text-foreground" disabled={busy} onClick={onDismiss}>
+          Decline
+        </button>
+        {request.expires_at && <span>The agent stops waiting at {new Date(request.expires_at).toLocaleTimeString()}</span>}
       </div>
     </div>
   )

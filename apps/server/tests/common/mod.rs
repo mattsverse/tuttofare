@@ -416,3 +416,53 @@ impl AguiStream {
 pub(crate) fn is_state(state: &'static str) -> impl Fn(&Value) -> bool {
     move |status| status["state"] == state
 }
+
+/// Serves the app on a real port, which a WebSocket upgrade needs.
+pub(crate) async fn serve(app: &TestApp) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = app.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+pub(crate) async fn open_screen(
+    app: &TestApp,
+    address: std::net::SocketAddr,
+    agent: &str,
+    origin: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    open_screen_as(&app.cookie, address, agent, origin).await
+}
+
+/// [`open_screen`] signed in with `cookie`.
+pub(crate) async fn open_screen_as(
+    cookie: &str,
+    address: std::net::SocketAddr,
+    agent: &str,
+    origin: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{address}/api/v1/agents/{agent}/computer/screen")
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert("cookie", cookie.parse().unwrap());
+    headers.insert("origin", origin.parse().unwrap());
+    tokio_tungstenite::connect_async(request)
+        .await
+        .map(|(socket, _)| socket)
+}
+
+pub(crate) fn status_of(error: &tokio_tungstenite::tungstenite::Error) -> StatusCode {
+    match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => response.status(),
+        other => panic!("not an HTTP refusal: {other}"),
+    }
+}

@@ -28,8 +28,10 @@ use super::provider::{
 /// The image name that means "Tuttofare's own desktop image", built from [`DESKTOP_FILES`].
 pub(crate) const DESKTOP_IMAGE: &str = "tuttofare-desktop";
 /// The build context of the desktop image: path, contents and mode.
-const DESKTOP_FILES: [(&str, &str, u32); 3] = [
+const DESKTOP_FILES: [(&str, &str, u32); 5] = [
     ("Dockerfile", include_str!("desktop/Dockerfile"), 0o644),
+    ("drive.mjs", include_str!("desktop/drive.mjs"), 0o644),
+    ("record.mjs", include_str!("desktop/record.mjs"), 0o644),
     (
         "tuttofare-desktop",
         include_str!("desktop/tuttofare-desktop"),
@@ -530,7 +532,13 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            ["Dockerfile", "tuttofare-desktop", "tuttofare-screen"]
+            [
+                "Dockerfile",
+                "drive.mjs",
+                "record.mjs",
+                "tuttofare-desktop",
+                "tuttofare-screen"
+            ]
         );
         assert!(Docker::desktop_tag().starts_with("tuttofare-desktop:"));
     }

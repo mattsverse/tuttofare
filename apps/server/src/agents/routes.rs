@@ -124,7 +124,9 @@ pub(super) enum MessageDisposition {
 }
 
 /// An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
-/// `confirmed` for `confirm`, or neither to dismiss the question.
+/// `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
+/// note for the agent, may be empty) once done, which also hands back control, or neither to
+/// decline.
 #[derive(Deserialize, ToSchema)]
 pub(super) struct AnswerInputRequest {
     pub value: Option<String>,
@@ -641,7 +643,7 @@ fn json_event(name: &str, data: &impl Serialize) -> SseEvent {
         (status = NO_CONTENT),
         (status = BAD_REQUEST, body = Problem, description = "The answer does not fit the question"),
         (status = NOT_FOUND, body = Problem),
-        (status = CONFLICT, body = Problem, description = "The agent is no longer waiting for this answer"),
+        (status = CONFLICT, body = Problem, description = "The agent is no longer waiting for this answer, or someone else has control of the computer (`control_taken`)"),
     )
 )]
 async fn answer_input(
@@ -678,9 +680,13 @@ async fn answer_input(
     if let Some(run_id) = &run_id {
         state.agents.expect_run(&id, run_id, None);
     }
-    let answered = state.agents.answer(&id, &request_id, answer, body.fields);
+    let answered = state
+        .agents
+        .answer(&id, &request_id, answer, body.fields, &current.user);
     if let (Some(run_id), Err(_)) = (&run_id, &answered) {
-        state.agents.release_run(&id, run_id, None);
+        // The client's resumed run ends with the questions still open, if any, so it keeps
+        // showing them (this one, when it was refused) rather than a finished run.
+        state.agents.refuse_run(&id, run_id);
     }
     answered.map_err(|error| match error {
         AnswerError::NotPending => ApiError::Conflict(
@@ -690,6 +696,10 @@ async fn answer_input(
         AnswerError::Mismatch => ApiError::BadRequest(
             "invalid_answer",
             "This question expects a different kind of answer.".into(),
+        ),
+        AnswerError::ControlTaken(holder) => ApiError::Conflict(
+            "control_taken",
+            format!("{holder} has control of this computer; only they can hand it back."),
         ),
         AnswerError::Rpc(error) => rpc_error(error),
     })?;

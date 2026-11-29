@@ -274,13 +274,32 @@ impl PiProcess {
         message: &str,
         streaming: Streaming,
     ) -> Result<Disposition, RpcError> {
+        self.prompt_with_images(message, &[], streaming).await
+    }
+
+    /// [`Self::prompt_as`] with images (pi's `ImageContent`: `type`, `data` in base64, `mimeType`).
+    ///
+    /// # Errors
+    ///
+    /// When pi rejects the message or exits first.
+    pub async fn prompt_with_images(
+        &self,
+        message: &str,
+        images: &[Value],
+        streaming: Streaming,
+    ) -> Result<Disposition, RpcError> {
         let behavior = match streaming {
             Streaming::Steer => "steer",
             Streaming::FollowUp => "followUp",
         };
-        let data = self
-            .request(json!({"type": "prompt", "message": message, "streamingBehavior": behavior}))
-            .await?;
+        let mut request =
+            json!({"type": "prompt", "message": message, "streamingBehavior": behavior});
+        if !images.is_empty()
+            && let Some(fields) = request.as_object_mut()
+        {
+            fields.insert("images".to_owned(), Value::Array(images.to_vec()));
+        }
+        let data = self.request(request).await?;
         Ok(match data.get("disposition").and_then(Value::as_str) {
             Some("handled") => Disposition::Handled,
             Some("queued") => Disposition::Queued,

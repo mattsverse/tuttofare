@@ -6,6 +6,11 @@ export DISPLAY=:0
 
 # A stopped box keeps /tmp, so a lock from before sleep would stop the display from starting.
 rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+# Nor may the screen helper's daemon from before sleep be taken for a live one.
+rm -f /tmp/tuttofare-drive.pid /tmp/tuttofare-drive.sock
+# A Teach recording cut off by the stop (frames not yet masked among them) is thrown away: nothing
+# can stop it now, and its session ended with the stop.
+rm -rf /tmp/tuttofare-teach /tmp/tuttofare-teach.lock /dev/shm/tuttofare-teach-frames
 
 forever() {
   while :; do

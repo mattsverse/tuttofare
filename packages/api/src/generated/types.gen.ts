@@ -62,6 +62,7 @@ export type AgentStatus = {
      * True while pi works on a prompt, from `agent_start` to `agent_settled`.
      */
     busy: boolean;
+    control?: ComputerControl | null;
     /**
      * Why the last start failed or the process exited.
      */
@@ -79,6 +80,11 @@ export type AgentStatus = {
      * across server restarts.
      */
     settled_at?: number | null;
+    /**
+     * Skills the agent wrote up from what a person showed it (Teach), oldest first, for a person
+     * to edit and save, or discard. Not kept across server restarts.
+     */
+    skill_drafts: Array<SkillDraft>;
     state: RunState;
 };
 
@@ -92,7 +98,9 @@ export type AgentStatusEvent = {
 
 /**
  * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
- * `confirmed` for `confirm`, or neither to dismiss the question.
+ * `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
+ * note for the agent, may be empty) once done, which also hands back control, or neither to
+ * decline.
  */
 export type AnswerInputRequest = {
     confirmed?: boolean | null;
@@ -237,6 +245,19 @@ export type Computer = {
     updated_at: number;
 };
 
+/**
+ * The person in control of a computer's screen.
+ */
+export type ComputerControl = {
+    /**
+     * When they took control, in epoch milliseconds.
+     */
+    since: number;
+    teach?: TeachSession | null;
+    user_id: string;
+    user_name: string;
+};
+
 export type ComputerDesktop = {
     /**
      * The provider's viewer of the screen. It carries an access token: open it within 10
@@ -284,6 +305,10 @@ export type ComputerProviderKind = 'docker' | 'boat';
 
 export type ComputerResponse = {
     computer?: Computer | null;
+    /**
+     * Whether a person can teach the agent a task on this screen (`startTeach`).
+     */
+    teach: TeachAvailability;
 };
 
 /**
@@ -587,7 +612,7 @@ export type InputFormat = 'password' | 'uri';
 /**
  * The kind of answer a question expects.
  */
-export type InputKind = 'select' | 'confirm' | 'input' | 'editor';
+export type InputKind = 'select' | 'confirm' | 'input' | 'editor' | 'takeover';
 
 /**
  * A question pi asked through an extension dialog, waiting for a person.
@@ -682,6 +707,17 @@ export type ModelOption = {
     images: boolean;
     name: string;
     reasoning: boolean;
+};
+
+export type PauseTeachRequest = {
+    /**
+     * True to pause the recording, false to go on.
+     */
+    paused: boolean;
+    /**
+     * Only for this session (`teach.id`): a late request for an older one never reaches a newer.
+     */
+    session?: string | null;
 };
 
 /**
@@ -795,6 +831,13 @@ export type PutSecretSourceResponse = {
      */
     deleted_local_secrets: number;
     source: SecretSource;
+};
+
+export type ReleaseControlRequest = {
+    /**
+     * What the agent should know: what was done, or what is left to it.
+     */
+    note?: string | null;
 };
 
 export type Role = 'admin' | 'member';
@@ -958,6 +1001,20 @@ export type Skill = {
 };
 
 /**
+ * A skill the agent proposes with `propose_skill`: nothing is saved until a person saves it.
+ */
+export type SkillDraft = {
+    body: string;
+    /**
+     * In epoch milliseconds.
+     */
+    created_at: number;
+    description: string;
+    id: string;
+    name: string;
+};
+
+/**
  * A secret of an external source that agents do not get, and why.
  */
 export type SkippedSecret = {
@@ -1036,6 +1093,24 @@ export type StartSignInResponse = {
     authorization_url: string;
 };
 
+export type StartTeachRequest = {
+    /**
+     * What the task achieves, such as "File this week's receipts as an expense report".
+     */
+    outcome: string;
+};
+
+export type StopTeachRequest = {
+    /**
+     * Throw the recording away instead of sending it to the agent.
+     */
+    discard?: boolean | null;
+    /**
+     * Stop only this session (`teach.id`): a late request for an older one never stops a newer.
+     */
+    session?: string | null;
+};
+
 /**
  * What makes an agent a sub-agent: its parent and the task it was started for.
  */
@@ -1056,10 +1131,62 @@ export type Subtask = {
     task: string;
 };
 
+export type TakeControlRequest = {
+    /**
+     * True when the person used the screen since the last renewal. Viewers that cannot see the
+     * person's input (a provider's own viewer in a frame) say so here; input over VNC counts by
+     * itself. Defaults to true.
+     */
+    active?: boolean | null;
+    /**
+     * Only keep control the person already has: a renewal that arrives after they handed it back,
+     * or after it lapsed, answers 409 `control_lapsed` instead of taking control again.
+     */
+    renew?: boolean | null;
+};
+
 /**
  * Where a sub-agent is with the task its parent gave it.
  */
 export type TaskState = 'working' | 'done' | 'failed' | 'cancelled';
+
+/**
+ * Whether the agent can be taught on its screen.
+ */
+export type TeachAvailability = {
+    available: boolean;
+    /**
+     * Why not, when it cannot.
+     */
+    reason?: string | null;
+};
+
+/**
+ * A person records how they do a task, for the agent to write it up as a skill.
+ */
+export type TeachSession = {
+    /**
+     * Names the recording, so commands for an old one (in the box, or from a page) never reach a
+     * newer one.
+     */
+    id: string;
+    /**
+     * What the task achieves, in the person's words.
+     */
+    outcome: string;
+    /**
+     * True while the recording is paused.
+     */
+    paused: boolean;
+    /**
+     * True until the recorder in the box records: nothing done before would be kept.
+     */
+    starting: boolean;
+    /**
+     * True once the person stopped it, while the recording ends and reaches the agent.
+     */
+    stopping: boolean;
+};
 
 /**
  * How the new session reaches the client.
@@ -1120,6 +1247,17 @@ export type TriggerRunResponse = {
 export type TriggerWithUrl = {
     trigger: Trigger;
     webhook_url?: string | null;
+};
+
+export type TypeProtectedRequest = {
+    /**
+     * Only for this session (`teach.id`): a late request for an older one never reaches a newer.
+     */
+    session?: string | null;
+    /**
+     * Typed where the keyboard focus is, and left out of the recording.
+     */
+    text: string;
 };
 
 /**
@@ -1482,6 +1620,66 @@ export type CreateComputerResponses = {
 
 export type CreateComputerResponse = CreateComputerResponses[keyof CreateComputerResponses];
 
+export type TakeComputerControlData = {
+    body: TakeControlRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/control';
+};
+
+export type TakeComputerControlErrors = {
+    404: Problem;
+    /**
+     * No computer, someone else has control (`control_taken`), or a renewal of control that ended (`control_lapsed`)
+     */
+    409: Problem;
+};
+
+export type TakeComputerControlError = TakeComputerControlErrors[keyof TakeComputerControlErrors];
+
+export type TakeComputerControlResponses = {
+    200: ComputerControl;
+};
+
+export type TakeComputerControlResponse = TakeComputerControlResponses[keyof TakeComputerControlResponses];
+
+export type ReleaseComputerControlData = {
+    body: ReleaseControlRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/control/release';
+};
+
+export type ReleaseComputerControlErrors = {
+    /**
+     * The note is too long
+     */
+    400: Problem;
+    404: Problem;
+    /**
+     * No computer, or the person does not have control (`not_in_control`)
+     */
+    409: Problem;
+};
+
+export type ReleaseComputerControlError = ReleaseComputerControlErrors[keyof ReleaseComputerControlErrors];
+
+export type ReleaseComputerControlResponses = {
+    204: void;
+};
+
+export type ReleaseComputerControlResponse = ReleaseComputerControlResponses[keyof ReleaseComputerControlResponses];
+
 export type OpenComputerDesktopData = {
     body?: never;
     path: {
@@ -1575,6 +1773,142 @@ export type SleepComputerResponses = {
 };
 
 export type SleepComputerResponse = SleepComputerResponses[keyof SleepComputerResponses];
+
+export type StartTeachData = {
+    body: StartTeachRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/teach';
+};
+
+export type StartTeachErrors = {
+    /**
+     * No outcome, or one too long
+     */
+    400: Problem;
+    404: Problem;
+    /**
+     * No computer, the agent cannot be taught (`teach_unavailable`), someone else has control (`control_taken`), a recording is under way or stopping (`already_teaching`), or control ended while the recorder started (`control_lapsed`)
+     */
+    409: Problem;
+    /**
+     * The recorder did not start
+     */
+    503: Problem;
+};
+
+export type StartTeachError = StartTeachErrors[keyof StartTeachErrors];
+
+export type StartTeachResponses = {
+    200: ComputerControl;
+};
+
+export type StartTeachResponse = StartTeachResponses[keyof StartTeachResponses];
+
+export type PauseTeachData = {
+    body: PauseTeachRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/teach/pause';
+};
+
+export type PauseTeachErrors = {
+    404: Problem;
+    /**
+     * No computer, the person is not recording (`not_teaching`), or the recording ended in the box (`recording_lost`)
+     */
+    409: Problem;
+    /**
+     * The recorder failed
+     */
+    503: Problem;
+};
+
+export type PauseTeachError = PauseTeachErrors[keyof PauseTeachErrors];
+
+export type PauseTeachResponses = {
+    204: void;
+};
+
+export type PauseTeachResponse = PauseTeachResponses[keyof PauseTeachResponses];
+
+export type StopTeachData = {
+    body: StopTeachRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/teach/stop';
+};
+
+export type StopTeachErrors = {
+    404: Problem;
+    /**
+     * No computer, the person is not recording (`not_teaching`), control ended while it stopped (`control_lapsed`), the recording ended in the box (`recording_lost`), nothing was recorded (`nothing_recorded`), or the agent was stopped (`agent_stopped`)
+     */
+    409: Problem;
+    /**
+     * The recorder failed, or the agent was not ready
+     */
+    503: Problem;
+};
+
+export type StopTeachError = StopTeachErrors[keyof StopTeachErrors];
+
+export type StopTeachResponses = {
+    204: void;
+};
+
+export type StopTeachResponse = StopTeachResponses[keyof StopTeachResponses];
+
+export type TypeProtectedData = {
+    body: TypeProtectedRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/computer/teach/type';
+};
+
+export type TypeProtectedErrors = {
+    /**
+     * No text, or too much
+     */
+    400: Problem;
+    404: Problem;
+    /**
+     * No computer, the person is not recording (`not_teaching`), or the recording ended in the box (`recording_lost`)
+     */
+    409: Problem;
+    /**
+     * The recorder failed
+     */
+    503: Problem;
+};
+
+export type TypeProtectedError = TypeProtectedErrors[keyof TypeProtectedErrors];
+
+export type TypeProtectedResponses = {
+    204: void;
+};
+
+export type TypeProtectedResponse = TypeProtectedResponses[keyof TypeProtectedResponses];
 
 export type WakeComputerData = {
     body?: never;
@@ -1712,7 +2046,7 @@ export type AnswerInputErrors = {
     400: Problem;
     404: Problem;
     /**
-     * The agent is no longer waiting for this answer
+     * The agent is no longer waiting for this answer, or someone else has control of the computer (`control_taken`)
      */
     409: Problem;
 };
@@ -1784,6 +2118,67 @@ export type SendMessageResponses = {
 };
 
 export type SendMessageResponse2 = SendMessageResponses[keyof SendMessageResponses];
+
+export type DiscardSkillDraftData = {
+    body?: never;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+        draft_id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/skill-drafts/{draft_id}';
+};
+
+export type DiscardSkillDraftErrors = {
+    /**
+     * No such agent, or no such draft
+     */
+    404: Problem;
+};
+
+export type DiscardSkillDraftError = DiscardSkillDraftErrors[keyof DiscardSkillDraftErrors];
+
+export type DiscardSkillDraftResponses = {
+    204: void;
+};
+
+export type DiscardSkillDraftResponse = DiscardSkillDraftResponses[keyof DiscardSkillDraftResponses];
+
+export type SaveSkillDraftData = {
+    body: CreateSkillRequest;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+        draft_id: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{id}/skill-drafts/{draft_id}/save';
+};
+
+export type SaveSkillDraftErrors = {
+    400: Problem;
+    /**
+     * No such agent, or no such draft (saved or discarded already)
+     */
+    404: Problem;
+    /**
+     * The name is taken in the space
+     */
+    409: Problem;
+};
+
+export type SaveSkillDraftError = SaveSkillDraftErrors[keyof SaveSkillDraftErrors];
+
+export type SaveSkillDraftResponses = {
+    201: Skill;
+};
+
+export type SaveSkillDraftResponse = SaveSkillDraftResponses[keyof SaveSkillDraftResponses];
 
 export type GetAgentSkillsData = {
     body?: never;

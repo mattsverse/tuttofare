@@ -2,6 +2,8 @@ import {
   type Agent,
   deleteAgentMutation,
   getAgentOptions,
+  getComputerOptions,
+  getComputerQueryKey,
   getAgentQueryKey,
   listAgentsQueryKey,
   problemMessage,
@@ -11,9 +13,10 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { PanelRightIcon } from 'lucide-react'
 import { useState } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router'
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { AgentChat } from '@/components/AgentChat'
+import { ComputerScreen } from '@/components/ComputerScreen'
 import { AgentPanel } from '@/components/AgentPanel'
 import { AgentAvatar } from '@/components/AgentAvatar'
 import { AgentStatusBadge } from '@/components/AgentStatusBadge'
@@ -53,12 +56,31 @@ export function AgentPage() {
 function onAgentChanged(agent: Agent) {
   queryClient.setQueryData(getAgentQueryKey({ path: { id: agent.id } }), agent)
   void queryClient.invalidateQueries({ queryKey: listAgentsQueryKey({ path: { space_id: agent.space_id } }) })
+  // Whether Teach is available depends on the agent running and on its model.
+  void queryClient.invalidateQueries({ queryKey: getComputerQueryKey({ path: { id: agent.id } }) })
 }
 
 function AgentView({ agent }: { agent: Agent }) {
   const [panelOpen, setPanelOpen] = useState(false)
   const navigate = useNavigate()
   const link = useSpaceLink()
+  // `?screen` opens the computer's screen; `?screen=control` also takes control, as answering the
+  // agent's request for a person does.
+  const [params, setParams] = useSearchParams()
+  const screen = params.get('screen')
+  const setScreen = (value: 'watch' | 'control' | null) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current)
+        if (value) next.set('screen', value)
+        else next.delete('screen')
+        return next
+      },
+      { replace: true },
+    )
+  // Sub-agents use their top agent's computer, shown on that agent's page.
+  const computer = useQuery({ ...getComputerOptions({ path: { id: agent.id } }), enabled: !agent.subtask })
+  const takeoverPending = agent.status.pending_input.some((request) => request.kind === 'takeover')
 
   const start = useMutation({ ...startAgentMutation(), onSuccess: onAgentChanged })
   const stop = useMutation({ ...stopAgentMutation(), onSuccess: onAgentChanged })
@@ -127,8 +149,21 @@ function AgentView({ agent }: { agent: Agent }) {
 
         {agent.subtask ? <SubtaskBanner agent={agent} /> : <SubagentsTray agent={agent} />}
 
-        <AgentChat agent={agent} />
+        <AgentChat agent={agent} onTakeOver={() => setScreen('control')} />
       </div>
+      {computer.data?.computer && (
+        <ComputerScreen
+          agentId={agent.id}
+          agentName={agent.name}
+          mode={computer.data.computer.screen}
+          control={agent.status.control}
+          takeoverPending={takeoverPending}
+          open={screen != null}
+          takeOnOpen={screen === 'control'}
+          teach={computer.data.teach}
+          onOpenChange={(open) => setScreen(open ? 'watch' : null)}
+        />
+      )}
 
       <AgentPanel
         agent={agent}
@@ -136,6 +171,7 @@ function AgentView({ agent }: { agent: Agent }) {
         onOpenChange={setPanelOpen}
         onSaved={onAgentChanged}
         power={power}
+        onOpenScreen={() => setScreen('watch')}
         onDelete={() => {
           if (confirm(`Delete ${agent.name}, its files and its conversation? This cannot be undone.`)) {
             remove.mutate(path)

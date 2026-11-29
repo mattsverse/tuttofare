@@ -125,6 +125,25 @@ impl Chat {
         vec![Event::run_finished_success(self.thread_id.as_str(), run_id)]
     }
 
+    /// An answer the client resumed as `run_id` was refused while questions stay open: the client's
+    /// run ends with those questions again, so it keeps showing them. Without open questions it is
+    /// a plain [`Self::release`].
+    pub fn refuse(&mut self, run_id: &str) -> Vec<Event> {
+        if self.pending.is_empty() || self.run.as_deref() == Some(run_id) {
+            return self.release(run_id, None);
+        }
+        if self.expected.as_deref() == Some(run_id) {
+            self.expected = None;
+        }
+        let interrupts: Vec<Interrupt> = self.pending.iter().map(interrupt).collect();
+        let finished = Event::run_finished_interrupt(self.thread_id.as_str(), run_id, interrupts);
+        self.interrupt = Some((run_id.to_owned(), finished.clone()));
+        vec![
+            Event::run_started(self.thread_id.as_str(), run_id),
+            finished,
+        ]
+    }
+
     /// What a client that connects now needs after the snapshot: the open run, or the questions
     /// still waiting for an answer.
     #[must_use]
@@ -560,6 +579,28 @@ mod tests {
         assert_eq!(types(&resumed), ["RUN_STARTED", "TOOL_CALL_RESULT"]);
         assert_eq!(resumed[0]["runId"], "run-b");
         assert_eq!(resumed[1]["content"], "Yes");
+    }
+
+    #[test]
+    fn refused_answers_ask_again() {
+        let mut chat = Chat::new("agent-1");
+        run(&mut chat, &[json!({"type": "agent_start"})]);
+        chat.ask(&question());
+        // The client resumes as run-b, but the answer is refused: the question stays open.
+        chat.expect("run-b".into(), None);
+        let refused = json(chat.refuse("run-b"));
+        assert_eq!(types(&refused), ["RUN_STARTED", "RUN_FINISHED"]);
+        assert_eq!(refused[1]["runId"], "run-b");
+        assert_eq!(refused[1]["outcome"]["type"], "interrupt");
+        assert_eq!(refused[1]["outcome"]["interrupts"][0]["id"], "ui-1");
+        let catch_up = json(chat.catch_up());
+        assert_eq!(catch_up[1]["runId"], "run-b", "late subscribers see it too");
+        // With nothing open, a refusal only ends the client's wait.
+        chat.resolved("ui-1");
+        chat.expect("run-c".into(), None);
+        let released = json(chat.refuse("run-c"));
+        assert_eq!(types(&released), ["RUN_FINISHED"]);
+        assert_eq!(released[0]["outcome"]["type"], "success");
     }
 
     #[test]

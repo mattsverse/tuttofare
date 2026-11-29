@@ -13,11 +13,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::subagents::{self, Place, SpawnParams};
-use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, Supervisor};
-use crate::computers::Computers;
+use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, InputRequest, SkillDraft, Supervisor};
+use crate::computers::{Computers, TakeoverOutcome};
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::skills::{self, Author, SkillFields};
+use crate::time::now_millis;
 use crate::triggers::{
     self, CreateTriggerRequest, Delivery, Scheduler, Trigger, TriggerKind, UpdateTriggerRequest,
     Watch, WatchSource,
@@ -118,6 +119,12 @@ enum Call {
     DeleteSkill {
         name: String,
     },
+    /// A skill written up from what a person showed the agent, for them to edit and save.
+    ProposeSkill {
+        name: String,
+        description: String,
+        body: String,
+    },
     /// From the skills extension, before pi loads a skill: may the agent use it?
     RequestSkillUse {
         name: String,
@@ -130,6 +137,15 @@ enum Call {
         id: String,
     },
     AddConnector(crate::connectors::AddParams),
+    RequestTakeover {
+        reason: String,
+    },
+    /// A browser or desktop action on the computer's screen (`screen.ts`), with its arguments.
+    Screen {
+        action: String,
+        #[serde(default)]
+        args: serde_json::Map<String, Value>,
+    },
     ListAgents {},
     SendMessage {
         to: String,
@@ -170,6 +186,7 @@ impl Call {
             | Self::ComputerReadFile { .. }
             | Self::ComputerWriteFile { .. }
             | Self::ComputerSleep {}
+            | Self::Screen { .. }
             | Self::RequestSkillUse { .. } => Audience::Everyone,
             Self::SpawnSubagent(_)
             | Self::ListSubagents {}
@@ -180,6 +197,44 @@ impl Call {
         }
     }
 }
+
+/// The screen actions `tuttofare-drive` runs.
+const SCREEN_ACTIONS: [&str; 17] = [
+    "browser_navigate",
+    "browser_snapshot",
+    "browser_click",
+    "browser_type",
+    "browser_press",
+    "browser_select",
+    "browser_scroll",
+    "browser_tabs",
+    "browser_wait",
+    "browser_dialog",
+    "browser_screenshot",
+    "desktop_screenshot",
+    "desktop_click",
+    "desktop_type",
+    "desktop_key",
+    "desktop_scroll",
+    "desktop_drag",
+];
+/// The screen actions only models that see images get: those that work from screenshots.
+const IMAGE_ACTIONS: [&str; 7] = [
+    "browser_screenshot",
+    "desktop_screenshot",
+    "desktop_click",
+    "desktop_type",
+    "desktop_key",
+    "desktop_scroll",
+    "desktop_drag",
+];
+/// How long a screen action waits while a person has control.
+const SCREEN_WAIT: Duration = Duration::from_mins(15);
+
+/// How long `request_takeover` waits for a person.
+const TAKEOVER_WAIT: Duration = Duration::from_hours(1);
+/// The longest takeover reason, in bytes.
+const MAX_TAKEOVER_REASON: usize = 2000;
 
 /// The longest message an agent may send another, in bytes.
 const MAX_MESSAGE: usize = 64 * 1024;
@@ -276,8 +331,33 @@ async fn watch_from(
 
 /// Runs a tool call for `agent_id` and returns the dialog answer.
 pub async fn run(agents: &Supervisor, agent_id: &str, payload: &str) -> Value {
+    let request_id = uuid::Uuid::now_v7().to_string();
+    run_call(agents, agent_id, &request_id, payload).await
+}
+
+/// Runs the tool call `request_id` (pi's dialog) for `agent_id` and returns the dialog answer.
+/// Calls that wait for a person show up under that id in `status.pending_input`.
+pub async fn run_call(
+    agents: &Supervisor,
+    agent_id: &str,
+    request_id: &str,
+    payload: &str,
+) -> Value {
+    let run = agents.ended_runs(agent_id);
+    run_call_in(agents, agent_id, request_id, payload, run).await
+}
+
+/// [`run_call`] for a call made in the agent's run `run` (its count of ended runs when pi asked).
+/// A takeover request whose run ended meanwhile is withdrawn.
+pub async fn run_call_in(
+    agents: &Supervisor,
+    agent_id: &str,
+    request_id: &str,
+    payload: &str,
+    run: u64,
+) -> Value {
     let outcome = match serde_json::from_str::<Call>(payload) {
-        Ok(call) => dispatch(agents, agent_id, call).await,
+        Ok(call) => dispatch(agents, agent_id, request_id, run, call).await,
         Err(error) => Err(ApiError::BadRequest(
             "invalid_tool_call",
             format!("Tuttofare could not read the tool call: {error}"),
@@ -317,7 +397,13 @@ fn check_audience(call: &Call, place: &Place) -> ApiResult<()> {
     }
 }
 
-async fn dispatch(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<Value> {
+async fn dispatch(
+    agents: &Supervisor,
+    agent_id: &str,
+    request_id: &str,
+    run: u64,
+    call: Call,
+) -> ApiResult<Value> {
     let (db, scheduler, computers) = (agents.db(), agents.scheduler(), agents.computers());
     let agent = super::get(db, agent_id)
         .await?
@@ -389,6 +475,12 @@ async fn dispatch(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<
         | Call::ComputerReadFile { .. }
         | Call::ComputerWriteFile { .. }
         | Call::ComputerSleep {}) => dispatch_computer(computers, computer_id, call).await,
+        Call::Screen { action, args } => {
+            screen(agents, &agent, computer_id, run, &action, args).await
+        }
+        Call::RequestTakeover { reason } => {
+            request_takeover(agents, agent_id, computer_id, (request_id, run), &reason).await
+        }
         Call::ListAgents {} => list_agents(db, &agent).await,
         Call::SendMessage { to, message } => send_message(agents, &agent, &to, &message).await,
         call @ (Call::SearchConnectors { .. }
@@ -398,6 +490,11 @@ async fn dispatch(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<
         | Call::SaveSkill { .. }
         | Call::DeleteSkill { .. }
         | Call::RequestSkillUse { .. }) => dispatch_skill(agents, &agent, call).await,
+        Call::ProposeSkill {
+            name,
+            description,
+            body,
+        } => propose_skill(agents, &agent, &name, &description, &body).await,
         call @ (Call::SpawnSubagent(_)
         | Call::ListSubagents {}
         | Call::MessageSubagent { .. }
@@ -545,6 +642,38 @@ async fn dispatch_skill(agents: &Supervisor, agent: &AgentRecord, call: Call) ->
     }
 }
 
+/// Shows a skill the agent wrote up from a demonstration as a draft, for a person to edit and
+/// save (`saveSkillDraft`) or discard. Nothing is saved here.
+async fn propose_skill(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> ApiResult<Value> {
+    let fields = SkillFields::new(name, description, body)?;
+    let taken = skills::get_by_name(agents.db(), &agent.space_id, &fields.name)
+        .await?
+        .is_some();
+    agents.add_skill_draft(
+        &agent.id,
+        SkillDraft {
+            id: uuid::Uuid::now_v7().to_string(),
+            name: fields.name,
+            description: fields.description,
+            body: fields.body,
+            created_at: now_millis(),
+        },
+    );
+    let mut note = "The person sees your draft. They may edit it, then save or discard it; \
+                    nothing is saved until they do. Do not save it yourself."
+        .to_owned();
+    if taken {
+        note.push_str(" A skill of that name exists: they must rename the draft to save it.");
+    }
+    Ok(json!({"proposed": true, "note": note}))
+}
+
 /// Whether the agent may use the skill `name` now: at once when it is always allowed, else once a
 /// person allows it. The question is the asking agent's own, a sub-agent's too, so it lives and
 /// ends with that agent's work (the parent's tray points to it).
@@ -625,6 +754,150 @@ async fn dispatch_connector(
         Call::AddConnector(params) => crate::connectors::add_connector(agents, agent, params).await,
         _ => Err(ApiError::internal("not a connector tool")),
     }
+}
+
+/// Runs a screen action on the computer `computer_id` owns, once nobody has control of it, as part
+/// of the agent's run `run`. The answer is `{"text": …, "image"?: {…}}`.
+///
+/// Actions on one computer take turns, the waiting included, so each is checked against control
+/// and its run right before it runs. Only an action already running when a person takes control
+/// finishes under them.
+async fn screen(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    computer_id: &str,
+    run: u64,
+    action: &str,
+    params: serde_json::Map<String, Value>,
+) -> ApiResult<Value> {
+    let refuse = |code: &'static str, detail: String| ApiError::BadRequest(code, detail);
+    if !SCREEN_ACTIONS.contains(&action) {
+        return Err(refuse(
+            "invalid_action",
+            format!("There is no screen action `{action}`."),
+        ));
+    }
+    let computers = agents.computers();
+    if !computers.has_screen_tools(computer_id).await? {
+        return Err(refuse(
+            "no_screen",
+            "Your computer has no screen tools. Only computers on the desktop image have them."
+                .into(),
+        ));
+    }
+    if IMAGE_ACTIONS.contains(&action) && !agents.sees_images(&agent.model).await {
+        return Err(refuse(
+            "no_images",
+            "Your model cannot see images, so you have no screenshot tools. Use the browser tools."
+                .into(),
+        ));
+    }
+    let _turn = computers.screen_turn(computer_id).await?;
+    // Waking can take minutes the first time; the checks below come after it.
+    computers.wake(computer_id).await?;
+    if !computers
+        .controls()
+        .wait_free(computer_id, SCREEN_WAIT)
+        .await
+    {
+        let holder = computers
+            .controls()
+            .holder(computer_id)
+            .map_or_else(|| "A person".to_owned(), |control| control.user_name);
+        return Err(refuse(
+            "screen_in_use",
+            format!(
+                "{holder} still has control of your computer's screen. Do other work, or try again \
+                 later."
+            ),
+        ));
+    }
+    // The run may have been stopped while this waited: then nobody wants the action any more.
+    if agents.run_over(&agent.id, run) {
+        return Err(refuse(
+            "stopped",
+            "Stopped before the screen was free.".into(),
+        ));
+    }
+    if computers.controls().holder(computer_id).is_some() {
+        return Err(refuse(
+            "screen_in_use",
+            "A person took control of your computer's screen just now. Try again later.".into(),
+        ));
+    }
+    let answer = computers
+        .drive(computer_id, &json!({"action": action, "params": params}))
+        .await?;
+    let field = |name: &str| answer.get(name).cloned().unwrap_or(Value::Null);
+    if field("ok") == Value::Bool(true) {
+        Ok(json!({"text": field("text"), "image": field("image")}))
+    } else {
+        Err(refuse(
+            "screen_action_failed",
+            field("error")
+                .as_str()
+                .unwrap_or("The screen action failed.")
+                .to_owned(),
+        ))
+    }
+}
+
+/// Asks a person to take over the computer `computer_id` owns, and waits until someone hands it
+/// back, declines, or [`TAKEOVER_WAIT`] passes. Meanwhile the request is one of the agent's
+/// `pending_input`, under the id of pi's dialog.
+async fn request_takeover(
+    agents: &Supervisor,
+    agent_id: &str,
+    computer_id: &str,
+    (request_id, run): (&str, u64),
+    reason: &str,
+) -> ApiResult<Value> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.len() > MAX_TAKEOVER_REASON {
+        return Err(ApiError::BadRequest(
+            "invalid_reason",
+            "Say what the person should do, in under 2000 bytes.".into(),
+        ));
+    }
+    let computers = agents.computers();
+    if !computers.has_screen(computer_id).await? {
+        return Err(ApiError::BadRequest(
+            "no_screen",
+            "Your computer has no screen a person could take over.".into(),
+        ));
+    }
+    let expires_at = now_millis() + i64::try_from(TAKEOVER_WAIT.as_millis()).unwrap_or(i64::MAX);
+    // The run may have ended while this call was on its way (an abort): then nobody waits for the
+    // request, so nobody is shown it either.
+    let registered = agents.during_run(agent_id, run, || {
+        let answer = computers
+            .controls()
+            .request(computer_id, agent_id, request_id);
+        agents.push_input(
+            agent_id,
+            &InputRequest::takeover(request_id, reason, expires_at),
+        );
+        answer
+    });
+    let Some(answer) = registered else {
+        tracing::debug!(agent = %agent_id, "the run ended before its takeover was registered");
+        let outcome = TakeoverOutcome::Cancelled;
+        return Ok(json!({"outcome": outcome.kind(), "message": outcome.message()}));
+    };
+    let outcome = match tokio::time::timeout(TAKEOVER_WAIT, answer).await {
+        Ok(Ok(outcome)) => outcome,
+        // The sender went away without an answer: nobody will hand this back.
+        Ok(Err(_)) | Err(_) => TakeoverOutcome::TimedOut,
+    };
+    // Still open only when it timed out.
+    if computers
+        .controls()
+        .resolve(agent_id, request_id, TakeoverOutcome::TimedOut)
+    {
+        tracing::debug!(agent = %agent_id, "nobody took over in time");
+    }
+    agents.drop_input(agent_id, request_id);
+    Ok(json!({"outcome": outcome.kind(), "message": outcome.message()}))
 }
 
 /// The tools between an agent and its sub-agents.
@@ -830,10 +1103,15 @@ mod tests {
     #[test]
     fn extension_matches_the_server() {
         assert!(EXTENSION.contains(&format!("const CALL_TITLE = '{CALL_TITLE}'")));
-        assert!(
-            crate::computers::EXTENSION.contains(&format!("const CALL_TITLE = '{CALL_TITLE}'")),
-            "computer.ts uses the same title"
-        );
+        for extension in [
+            crate::computers::EXTENSION,
+            crate::computers::TAKEOVER_EXTENSION,
+        ] {
+            assert!(
+                extension.contains(&format!("const CALL_TITLE = '{CALL_TITLE}'")),
+                "the computer extensions use the same title"
+            );
+        }
         for style in AvatarStyle::ALL {
             assert!(
                 EXTENSION.contains(&format!("'{}'", style.as_str())),
@@ -860,6 +1138,24 @@ mod tests {
         );
         let question = json!({"type": "extension_ui_request", "id": "ui-8", "method": "editor", "title": "Edit the plan"});
         assert_eq!(ToolCall::from_pi(&question), None);
+    }
+
+    #[test]
+    fn screen_calls_keep_their_arguments_apart() {
+        let call: Call = serde_json::from_value(json!({
+            "tool": "screen",
+            "params": {"action": "browser_tabs", "args": {"action": "switch", "index": 1}},
+        }))
+        .unwrap();
+        let Call::Screen { action, args } = call else {
+            panic!("wrong call")
+        };
+        assert_eq!(action, "browser_tabs");
+        assert_eq!(args["action"], "switch");
+        assert!(
+            crate::computers::SCREEN_EXTENSION.contains("{ action: spec.name, args: params }"),
+            "screen.ts sends the same shape"
+        );
     }
 
     #[test]

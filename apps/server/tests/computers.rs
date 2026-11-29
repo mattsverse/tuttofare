@@ -14,7 +14,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{TestApp, is_state, test_app};
+use common::{TestApp, is_state, open_screen, serve, status_of, test_app};
 use serde_json::{Value, json};
 use tuttofare_server::agents::tools;
 
@@ -88,7 +88,7 @@ async fn wakes_and_sleeps() {
     let agent = app.create_agent().await;
     let path = format!("/api/v1/agents/{agent}/computer");
     let (_, none) = app.call("GET", &path, None).await;
-    assert_eq!(none, json!({"computer": null}));
+    assert_eq!(none["computer"], Value::Null);
 
     let computer = give_computer(&app, &agent, json!({"provider": "docker"})).await;
     assert_eq!(computer["state"], "asleep");
@@ -149,7 +149,7 @@ async fn wakes_and_sleeps() {
             .any(|line| line == &format!("volume rm {name}-home"))
     );
     let (_, none) = app.call("GET", &path, None).await;
-    assert_eq!(none, json!({"computer": null}));
+    assert_eq!(none["computer"], Value::Null);
 }
 
 #[tokio::test]
@@ -343,43 +343,6 @@ async fn validates_and_cleans_up() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-/// Serves the app on a real port, which a WebSocket upgrade needs.
-async fn serve(app: &TestApp) -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let router = app.router.clone();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    address
-}
-
-async fn open_screen(
-    app: &TestApp,
-    address: std::net::SocketAddr,
-    agent: &str,
-    origin: &str,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    tokio_tungstenite::tungstenite::Error,
-> {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let mut request = format!("ws://{address}/api/v1/agents/{agent}/computer/screen")
-        .into_client_request()
-        .unwrap();
-    let headers = request.headers_mut();
-    headers.insert("cookie", app.cookie.parse().unwrap());
-    headers.insert("origin", origin.parse().unwrap());
-    tokio_tungstenite::connect_async(request)
-        .await
-        .map(|(socket, _)| socket)
-}
-
-fn status_of(error: &tokio_tungstenite::tungstenite::Error) -> StatusCode {
-    match error {
-        tokio_tungstenite::tungstenite::Error::Http(response) => response.status(),
-        other => panic!("not an HTTP refusal: {other}"),
-    }
-}
-
 #[tokio::test]
 async fn shows_the_desktop_screen() {
     use futures_util::{SinkExt, StreamExt};
@@ -427,7 +390,13 @@ async fn shows_the_desktop_screen() {
     let context = std::fs::read_to_string(app.docker_state.join("images").join(&tag)).unwrap();
     assert_eq!(
         context.lines().collect::<Vec<_>>(),
-        ["Dockerfile", "tuttofare-desktop", "tuttofare-screen"]
+        [
+            "Dockerfile",
+            "drive.mjs",
+            "record.mjs",
+            "tuttofare-desktop",
+            "tuttofare-screen"
+        ]
     );
 
     let error = open_screen(&app, address, &agent, "https://evil.example")
@@ -660,6 +629,15 @@ async fn agents_use_a_boat_computer() {
     let computer = give_computer(&app, &agent, json!({"provider": "boat"})).await;
     assert_eq!(computer["image"], "ubuntu");
     assert_eq!(computer["screen"], "embed");
+    // People can take over its screen, but its screen tools come later: the box has no helper.
+    let screen = tool(
+        &app,
+        &agent,
+        "screen",
+        json!({"action": "browser_snapshot"}),
+    )
+    .await;
+    assert_eq!(screen["ok"], false, "{screen}");
     assert!(
         app.boat.log().is_empty(),
         "nothing is made before first use"

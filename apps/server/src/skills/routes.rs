@@ -16,6 +16,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_skills, create_skill))
         .routes(routes!(update_skill, delete_skill))
         .routes(routes!(get_agent_skills, set_agent_skills))
+        .routes(routes!(save_skill_draft))
+        .routes(routes!(discard_skill_draft))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -228,4 +230,80 @@ async fn get_for(state: &AppState, current: &CurrentUser, id: &str) -> ApiResult
     let skill = super::get(&state.db, id).await?.ok_or(ApiError::NotFound)?;
     crate::spaces::require_member(&state.db, current, &skill.space_id).await?;
     Ok(skill)
+}
+
+/// Saves the agent's draft of a skill (`status.skill_drafts`), as given here with the person's
+/// edits, and turns it on for the agent. The person is its author.
+#[utoipa::path(
+    post,
+    path = "/api/v1/agents/{id}/skill-drafts/{draft_id}/save",
+    tag = "skills",
+    operation_id = "saveSkillDraft",
+    params(("id" = String, Path, description = "Agent id"), ("draft_id" = String, Path)),
+    request_body = CreateSkillRequest,
+    responses(
+        (status = CREATED, body = Skill),
+        (status = BAD_REQUEST, body = Problem),
+        (status = NOT_FOUND, body = Problem, description = "No such agent, or no such draft (saved or discarded already)"),
+        (status = CONFLICT, body = Problem, description = "The name is taken in the space"),
+    )
+)]
+async fn save_skill_draft(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((id, draft_id)): Path<(String, String)>,
+    Json(body): Json<CreateSkillRequest>,
+) -> ApiResult<(StatusCode, Json<Skill>)> {
+    let agent = crate::agents::get_for(&state.db, &current, &id).await?;
+    let fields = SkillFields::new(&body.name, &body.description, &body.body)?;
+    // Taken while it is saved, so a second save or a discard meanwhile finds nothing.
+    let draft = state
+        .agents
+        .take_skill_draft(&agent.id, &draft_id)
+        .ok_or(ApiError::NotFound)?;
+    let skill = match super::create_for_agent(
+        &state.db,
+        &agent.space_id,
+        fields,
+        &current.user.id,
+        &agent.id,
+    )
+    .await
+    {
+        Ok(skill) => skill,
+        Err(error) => {
+            state.agents.restore_skill_draft(&agent.id, draft);
+            return Err(error);
+        }
+    };
+    state
+        .agents
+        .refresh_skills(std::slice::from_ref(&agent.id))
+        .await;
+    Ok((StatusCode::CREATED, Json(skill)))
+}
+
+/// Throws away the agent's draft of a skill.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/agents/{id}/skill-drafts/{draft_id}",
+    tag = "skills",
+    operation_id = "discardSkillDraft",
+    params(("id" = String, Path, description = "Agent id"), ("draft_id" = String, Path)),
+    responses(
+        (status = NO_CONTENT),
+        (status = NOT_FOUND, body = Problem, description = "No such agent, or no such draft"),
+    )
+)]
+async fn discard_skill_draft(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((id, draft_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let agent = crate::agents::get_for(&state.db, &current, &id).await?;
+    if state.agents.drop_skill_draft(&agent.id, &draft_id) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
 }

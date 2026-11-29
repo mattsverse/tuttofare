@@ -6,13 +6,16 @@ use axum::response::{Redirect, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::broadcast;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use super::control::Taken;
+use super::rfb::{ClientStream, Part, Pressed};
 use super::{
-    BOAT_CALLBACK_PATH, BoatCallback, Computer, ComputerProviderInfo, ComputerProviderKind,
-    NewComputer, Screen,
+    BOAT_CALLBACK_PATH, BoatCallback, Computer, ComputerControl, ComputerProviderInfo,
+    ComputerProviderKind, Controls, NewComputer, Screen,
 };
 use crate::agents::{self, AgentRecord, DesiredState};
 use crate::app::AppState;
@@ -37,12 +40,17 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(sleep_computer))
         .routes(routes!(computer_screen))
         .routes(routes!(open_computer_desktop))
+        .routes(routes!(take_computer_control))
+        .routes(routes!(release_computer_control))
+        .merge(super::teach::router())
 }
 
 #[derive(Serialize, ToSchema)]
 pub(super) struct ComputerResponse {
     /// `null` when the agent has no computer.
     pub computer: Option<Computer>,
+    /// Whether a person can teach the agent a task on this screen (`startTeach`).
+    pub teach: super::teach::TeachAvailability,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -87,6 +95,26 @@ pub(super) struct ComputerDesktop {
     /// minutes, and ask for a new one each time.
     pub url: String,
 }
+
+#[derive(Deserialize, ToSchema)]
+pub(super) struct TakeControlRequest {
+    /// True when the person used the screen since the last renewal. Viewers that cannot see the
+    /// person's input (a provider's own viewer in a frame) say so here; input over VNC counts by
+    /// itself. Defaults to true.
+    pub active: Option<bool>,
+    /// Only keep control the person already has: a renewal that arrives after they handed it back,
+    /// or after it lapsed, answers 409 `control_lapsed` instead of taking control again.
+    pub renew: Option<bool>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(super) struct ReleaseControlRequest {
+    /// What the agent should know: what was done, or what is left to it.
+    pub note: Option<String>,
+}
+
+/// The longest handback note, in bytes.
+const MAX_NOTE: usize = 4000;
 
 #[derive(Deserialize, ToSchema)]
 pub(super) struct UpdateComputerRequest {
@@ -318,9 +346,16 @@ async fn get_computer(
     Path(id): Path<String>,
 ) -> ApiResult<Json<ComputerResponse>> {
     let agent = agents::get_for(&state.db, &current, &id).await?;
-    Ok(Json(ComputerResponse {
-        computer: state.computers.get(&agent.id).await?,
-    }))
+    let computer = state.computers.get(&agent.id).await?;
+    let teach = if computer.is_some() {
+        super::teach::availability(&state, &agent).await?
+    } else {
+        super::teach::TeachAvailability {
+            available: false,
+            reason: Some("Give the agent a computer first.".into()),
+        }
+    };
+    Ok(Json(ComputerResponse { computer, teach }))
 }
 
 /// Gives the agent a Linux computer. It starts asleep and wakes when first used. A running agent
@@ -493,9 +528,10 @@ async fn sleep_computer(
 }
 
 /// The computer's screen as a WebSocket carrying VNC (RFB 3.8) in binary messages, for a viewer
-/// such as noVNC. Wakes the computer, which stays awake while the screen is open. Whoever holds
-/// the socket sees the screen and can use its keyboard and mouse; a viewer decides whether to send
-/// input. Answers 409 `no_screen` before upgrading when the image has no desktop.
+/// such as noVNC. Wakes the computer, which stays awake while the screen is open. Everyone with
+/// the socket sees the screen; their keyboard, mouse and clipboard reach the computer only while
+/// they have control (`takeComputerControl`), and are dropped otherwise. Answers 409 `no_screen`
+/// before upgrading when the image has no desktop.
 #[utoipa::path(
     get,
     path = "/api/v1/agents/{id}/computer/screen",
@@ -527,9 +563,146 @@ async fn computer_screen(
     }
     let agent = agents::get_for(&state.db, &current, &id).await?;
     let screen = state.computers.screen(&agent.id).await?;
+    let viewer = Viewer {
+        controls: state.computers.controls().clone(),
+        owner: agent.id,
+        user_id: current.user.id,
+    };
     Ok(upgrade
         .protocols(["binary"])
-        .on_upgrade(move |socket| relay(socket, screen)))
+        .on_upgrade(move |socket| relay(socket, screen, viewer)))
+}
+
+/// Takes control of the computer's screen for the signed-in person, or keeps it. Control ends
+/// unless renewed with this call at least every minute, after 10 minutes without input, or when
+/// handed back. While a person has control the agent's screen tools wait, and over VNC only their
+/// keyboard and mouse reach the computer. A sub-agent's computer is its top agent's.
+#[utoipa::path(
+    post,
+    path = "/api/v1/agents/{id}/computer/control",
+    tag = "computers",
+    operation_id = "takeComputerControl",
+    params(("id" = String, Path, description = "Agent id")),
+    request_body = TakeControlRequest,
+    responses(
+        (status = OK, body = ComputerControl),
+        (status = NOT_FOUND, body = Problem),
+        (status = CONFLICT, body = Problem, description = "No computer, someone else has control (`control_taken`), or a renewal of control that ended (`control_lapsed`)"),
+    )
+)]
+async fn take_computer_control(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<TakeControlRequest>,
+) -> ApiResult<Json<ComputerControl>> {
+    let owner = computer_owner(&state, &current, &id).await?;
+    let controls = state.computers.controls();
+    let active = body.active.unwrap_or(true);
+    if body.renew == Some(true) {
+        if !controls.renew(&owner, &current.user.id, active) {
+            return Err(ApiError::Conflict(
+                "control_lapsed",
+                "You no longer have control of this computer.".into(),
+            ));
+        }
+        let holder = controls.holder(&owner);
+        // The page renews control while it is open: so does it the recording, if one runs.
+        if let Some(teach) = holder
+            .as_ref()
+            .and_then(|control| control.teach.as_ref())
+            .filter(|teach| !teach.stopping)
+        {
+            state.computers.renew_recording(&owner, &teach.id);
+        }
+        return holder.map(Json).ok_or_else(|| {
+            ApiError::Conflict(
+                "control_lapsed",
+                "You no longer have control of this computer.".into(),
+            )
+        });
+    }
+    controls
+        .take(&owner, &current.user, active)
+        .map(Json)
+        .map_err(|Taken(holder)| {
+            ApiError::Conflict(
+                "control_taken",
+                format!("{} has control of this computer.", holder.user_name),
+            )
+        })
+}
+
+/// Hands control of the computer's screen back to the agent, answering its requests for a person
+/// with `note`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/agents/{id}/computer/control/release",
+    tag = "computers",
+    operation_id = "releaseComputerControl",
+    params(("id" = String, Path, description = "Agent id")),
+    request_body = ReleaseControlRequest,
+    responses(
+        (status = NO_CONTENT),
+        (status = BAD_REQUEST, body = Problem, description = "The note is too long"),
+        (status = NOT_FOUND, body = Problem),
+        (status = CONFLICT, body = Problem, description = "No computer, or the person does not have control (`not_in_control`)"),
+    )
+)]
+async fn release_computer_control(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<ReleaseControlRequest>,
+) -> ApiResult<StatusCode> {
+    let note = body
+        .note
+        .map(|note| note.trim().to_owned())
+        .filter(|note| !note.is_empty());
+    if note.as_ref().is_some_and(|note| note.len() > MAX_NOTE) {
+        return Err(ApiError::BadRequest(
+            "invalid_note",
+            "Keep the note under 4000 bytes.".into(),
+        ));
+    }
+    let owner = computer_owner(&state, &current, &id).await?;
+    if state
+        .computers
+        .controls()
+        .release(&owner, &current.user.id, note)
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::Conflict(
+            "not_in_control",
+            "You do not have control of this computer.".into(),
+        ))
+    }
+}
+
+/// The agent that owns the computer `id` uses: `id` itself, or the top of its tree.
+async fn computer_owner(state: &AppState, current: &CurrentUser, id: &str) -> ApiResult<String> {
+    let agent = agents::get_for(&state.db, current, id).await?;
+    let owner = agents::subagents::place(&state.db, &agent).await?.root_id;
+    if !state.computers.has(&owner).await? {
+        return Err(super::no_computer());
+    }
+    Ok(owner)
+}
+
+/// Who watches a screen: their input reaches it only while they have control.
+struct Viewer {
+    controls: Controls,
+    owner: String,
+    user_id: String,
+}
+
+impl Viewer {
+    fn holds_control(&self) -> bool {
+        self.controls
+            .holder(&self.owner)
+            .is_some_and(|control| control.user_id == self.user_id)
+    }
 }
 
 /// A fresh URL of the computer's screen in its provider's own viewer, for computers whose `screen`
@@ -559,20 +732,69 @@ async fn open_computer_desktop(
     }))
 }
 
-/// Copies VNC bytes both ways until either side closes.
-async fn relay(socket: WebSocket, mut screen: Screen) {
+/// Copies VNC bytes both ways until either side closes. The viewer's keyboard, mouse and
+/// clipboard reach the box only while they have control.
+async fn relay(socket: WebSocket, mut screen: Screen, viewer: Viewer) {
     let (mut sender, mut receiver) = socket.split();
     let input = &mut screen.attached.input;
     let output = &mut screen.attached.output;
+    // Outlives the viewer's half, so what it held down is let go however the screen closes.
+    let mut pressed = Pressed::default();
     let to_box = async {
-        while let Some(Ok(message)) = receiver.next().await {
+        let mut stream = ClientStream::default();
+        let mut changes = viewer.controls.subscribe();
+        loop {
+            let message = tokio::select! {
+                message = receiver.next() => message,
+                change = changes.recv() => {
+                    if matches!(change, Err(broadcast::error::RecvError::Closed)) {
+                        break;
+                    }
+                    // Control moved on: let go of what this viewer still holds down, since its
+                    // own key-ups no longer get through.
+                    if !pressed.is_empty() && !viewer.holds_control() {
+                        let release = pressed.release();
+                        if input.write_all(&release).await.is_err() || input.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+            };
+            let Some(Ok(message)) = message else {
+                break;
+            };
             let bytes = match message {
                 Message::Binary(bytes) => bytes,
                 Message::Text(text) => text.into(),
                 Message::Close(_) => break,
                 Message::Ping(_) | Message::Pong(_) => continue,
             };
-            if input.write_all(&bytes).await.is_err() || input.flush().await.is_err() {
+            let parts = match stream.feed(&bytes) {
+                Ok(parts) => parts,
+                Err(error) => {
+                    tracing::debug!(%error, "closing the screen");
+                    break;
+                }
+            };
+            let mut allowed = Vec::with_capacity(bytes.len());
+            for part in parts {
+                match part {
+                    Part::Pass(message) => allowed.extend_from_slice(&message),
+                    Part::Input(message) => {
+                        if viewer.controls.input(&viewer.owner, &viewer.user_id) {
+                            pressed.observe(&message);
+                            allowed.extend_from_slice(&message);
+                        } else if !pressed.is_empty() {
+                            allowed.extend_from_slice(&pressed.release());
+                        }
+                    }
+                }
+            }
+            if allowed.is_empty() {
+                continue;
+            }
+            if input.write_all(&allowed).await.is_err() || input.flush().await.is_err() {
                 break;
             }
         }
@@ -597,6 +819,13 @@ async fn relay(socket: WebSocket, mut screen: Screen) {
     tokio::select! {
         () = to_box => {}
         () = to_viewer => {}
+    }
+    if !pressed.is_empty() {
+        let release = pressed.release();
+        let input = &mut screen.attached.input;
+        if input.write_all(&release).await.is_err() || input.flush().await.is_err() {
+            tracing::debug!("could not let go of the keys a closed screen held down");
+        }
     }
     screen.close().await;
 }

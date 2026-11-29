@@ -9,12 +9,16 @@
 //!
 //! Computers on a desktop image also have a screen: [`Computers::screen`] connects to the box's VNC
 //! server, which the web app shows over a WebSocket (`routes.rs`). Providers with a viewer of their
-//! own (boat.dev) give a short-lived URL to it instead ([`Computers::desktop_url`]).
+//! own (boat.dev) give a short-lived URL to it instead ([`Computers::desktop_url`]). One person at
+//! a time can take control of a screen ([`control`]); the agent can ask for one.
 
 mod boat;
+pub mod control;
 mod docker;
 pub mod provider;
+mod rfb;
 mod routes;
+mod teach;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +32,9 @@ pub use boat::API_KEY_SECRET as BOAT_API_KEY_SECRET;
 pub use boat::oauth::{
     CALLBACK_PATH as BOAT_CALLBACK_PATH, Callback as BoatCallback, Client as BoatClient,
     TOKENS_SECRET as BOAT_TOKENS_SECRET,
+};
+pub use control::{
+    ComputerControl, ControlChange, Controls, TakeoverOutcome, TeachRefused, TeachSession,
 };
 pub use provider::{
     Attached, ComputerProviderInfo, ComputerProviderKind, Connection, Credentials, Providers,
@@ -45,6 +52,14 @@ use provider::{BoatAccount, BoxSpec, BoxState, ExecOutput, ExecRequest, Provider
 /// The pi extension with the agent's computer tools. Written to the extensions of agents that
 /// have a computer.
 pub const EXTENSION: &str = include_str!("computers/computer.ts");
+/// The pi extension with the screen and browser tools. Written to the extensions of agents whose
+/// computer has a screen.
+pub const SCREEN_EXTENSION: &str = include_str!("computers/screen.ts");
+/// The pi extension with `request_takeover`. Written to the extensions of agents a person made
+/// whose computer has a screen.
+pub const TAKEOVER_EXTENSION: &str = include_str!("computers/takeover.ts");
+/// The pi extension with `propose_skill`, for agents a person can teach on their screen.
+pub const TEACH_EXTENSION: &str = include_str!("computers/teach.ts");
 
 pub const DEFAULT_AUTO_SLEEP_MINUTES: i64 = 15;
 const MAX_AUTO_SLEEP_MINUTES: i64 = 7 * 24 * 60;
@@ -59,6 +74,14 @@ pub const MAX_WRITE: usize = 1024 * 1024;
 const FILE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The program in a desktop box that connects its standard input and output to the VNC server.
 const SCREEN_COMMAND: &str = "tuttofare-screen";
+/// The program in a desktop box that acts on the screen and its browser for the agent.
+const DRIVE_COMMAND: &str = "tuttofare-drive";
+/// Opening a page or starting the browser can take a while.
+const DRIVE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Screenshots come back as base64 in the answer.
+const DRIVE_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+/// The most a stopped Teach recording may print: its log and up to 30 frames.
+const TEACH_OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
 
 /// Runs `$2` with bash (or sh) under coreutils `timeout` of `$1` seconds, when the box has them.
 const RUN_SCRIPT: &str = r#"shell=sh
@@ -224,6 +247,21 @@ impl Screen {
 struct Slot {
     lifecycle: tokio::sync::Mutex<()>,
     running: AtomicUsize,
+    /// Held by the agent's screen action that has its turn.
+    screen: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a Teach session's state changes together in the box and here (a pause).
+    teach: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The turn of one screen action on a computer; the next waits until it is dropped.
+pub struct ScreenTurn {
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl std::fmt::Debug for ScreenTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenTurn").finish_non_exhaustive()
+    }
 }
 
 /// Marks a command as running in a box until dropped.
@@ -260,6 +298,7 @@ struct Inner {
     boat_oauth: OAuth,
     /// By computer id.
     slots: Mutex<HashMap<String, Arc<Slot>>>,
+    controls: Controls,
 }
 
 /// The settings a new computer starts with, already validated.
@@ -282,8 +321,45 @@ impl Computers {
                 providers,
                 boat_oauth,
                 slots: Mutex::default(),
+                controls: Controls::default(),
             }),
         }
+    }
+
+    /// Who controls each computer's screen.
+    #[must_use]
+    pub fn controls(&self) -> &Controls {
+        &self.inner.controls
+    }
+
+    /// Whether the agent's computer has a screen people can take over: boat.dev's desktop, or
+    /// Docker's own desktop image.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be read.
+    pub async fn has_screen(&self, agent_id: &str) -> ApiResult<bool> {
+        Ok(self
+            .row(agent_id)
+            .await?
+            .is_some_and(|row| match row.kind() {
+                Ok(ComputerProviderKind::Boat) => true,
+                Ok(ComputerProviderKind::Docker) => row.image == docker::DESKTOP_IMAGE,
+                Err(_) => false,
+            }))
+    }
+
+    /// Whether the agent's computer has the screen tools' helper (`tuttofare-drive`): so far only
+    /// Docker's own desktop image ships it.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be read.
+    pub async fn has_screen_tools(&self, agent_id: &str) -> ApiResult<bool> {
+        Ok(self.row(agent_id).await?.is_some_and(|row| {
+            matches!(row.kind(), Ok(ComputerProviderKind::Docker))
+                && row.image == docker::DESKTOP_IMAGE
+        }))
     }
 
     /// Every provider and whether `space_id` can use it right now.
@@ -743,7 +819,168 @@ impl Computers {
             .execute(self.inner.db.pool())
             .await?;
         lock(&self.inner.slots).remove(&row.id);
+        self.inner
+            .controls
+            .forget(agent_id, "the computer was deleted");
         Ok(())
+    }
+
+    /// Waits for the turn of a screen action on the agent's computer, so actions run one at a
+    /// time and each is checked right before it runs.
+    ///
+    /// # Errors
+    ///
+    /// When the agent has no computer.
+    pub async fn screen_turn(&self, agent_id: &str) -> ApiResult<ScreenTurn> {
+        let row = self.require(agent_id).await?;
+        let screen = Arc::clone(&self.slot(&row.id).screen);
+        Ok(ScreenTurn {
+            _turn: screen.lock_owned().await,
+        })
+    }
+
+    /// Waits for the turn to change a Teach session's state on the agent's computer, so the box's
+    /// recorder and the session shown change in the same order. Apart from screen actions' turns,
+    /// which wait for control the person teaching holds.
+    ///
+    /// # Errors
+    ///
+    /// When the agent has no computer.
+    pub async fn teach_turn(&self, agent_id: &str) -> ApiResult<ScreenTurn> {
+        let row = self.require(agent_id).await?;
+        let teach = Arc::clone(&self.slot(&row.id).teach);
+        Ok(ScreenTurn {
+            _turn: teach.lock_owned().await,
+        })
+    }
+
+    /// Runs one screen action (`tuttofare-drive`) in the box, waking it first, and returns its
+    /// answer: `{"ok": true, "text": …, "image"?: {…}}` or `{"ok": false, "error": …}`.
+    ///
+    /// # Errors
+    ///
+    /// When the agent has no computer, the provider fails, or the box has no helper.
+    pub async fn drive(
+        &self,
+        agent_id: &str,
+        action: &serde_json::Value,
+    ) -> ApiResult<serde_json::Value> {
+        self.drive_up_to(agent_id, action, DRIVE_OUTPUT_LIMIT).await
+    }
+
+    /// [`Self::drive`] for the end of a Teach recording, which prints its frames.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::drive`].
+    pub async fn drive_recording(
+        &self,
+        agent_id: &str,
+        action: &serde_json::Value,
+    ) -> ApiResult<serde_json::Value> {
+        self.drive_up_to(agent_id, action, TEACH_OUTPUT_LIMIT).await
+    }
+
+    async fn drive_up_to(
+        &self,
+        agent_id: &str,
+        action: &serde_json::Value,
+        output_limit: usize,
+    ) -> ApiResult<serde_json::Value> {
+        let output = self
+            .exec(
+                agent_id,
+                ExecRequest {
+                    argv: vec![DRIVE_COMMAND.to_owned(), action.to_string()],
+                    stdin: None,
+                    timeout: DRIVE_TIMEOUT,
+                    output_limit,
+                },
+            )
+            .await?;
+        let failed = |detail: String| ApiError::Unavailable("screen_failed", detail);
+        if output.timed_out {
+            return Err(failed(
+                "The screen did not answer in time. Try again.".into(),
+            ));
+        }
+        // A desktop made before the screen tools existed has no helper; Tuttofare does not
+        // upgrade a box in place.
+        if output.exit_code == Some(127) {
+            return Err(failed(
+                "This computer was made before the screen tools existed and lacks them. Ask a \
+                 person to delete the computer and make a new one."
+                    .into(),
+            ));
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            tracing::debug!(%error, "the screen helper's answer was not JSON");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            failed(format!(
+                "The screen helper failed{}: {}",
+                output
+                    .exit_code
+                    .map_or_else(String::new, |code| format!(" (exit code {code})")),
+                stderr.trim()
+            ))
+        })
+    }
+
+    /// Throws away the recording of each Teach session whose control ended before it stopped: the
+    /// person handed back, closed the screen or went idle, or the computer went away.
+    pub fn spawn_teach_janitor(&self) {
+        let computers = self.clone();
+        let mut changes = self.inner.controls.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let (owner, recording) = match changes.recv().await {
+                    Ok(ControlChange {
+                        agent_id,
+                        abandoned_teach: Some(recording),
+                        ..
+                    }) => (agent_id, recording),
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "missed changes of control; recordings may linger");
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let computers = computers.clone();
+                tokio::spawn(async move {
+                    computers.discard_recording(&owner, &recording).await;
+                });
+            }
+        });
+    }
+
+    /// Stops the Teach recording `recording` on the agent's computer, if it runs, and deletes what it
+    /// kept. Another recording is left alone.
+    pub async fn discard_recording(&self, agent_id: &str, recording: &str) {
+        let action = serde_json::json!({"action": "record_discard", "params": {"id": recording}});
+        let error = match self.drive(agent_id, &action).await {
+            Ok(answer) if answer.get("ok") == Some(&serde_json::Value::Bool(true)) => return,
+            Ok(answer) => answer
+                .get("error")
+                .map_or_else(String::new, ToString::to_string),
+            Err(error) => error.to_string(),
+        };
+        tracing::warn!(agent = %agent_id, %error, "could not discard a recording");
+    }
+
+    /// Keeps the Teach recording `recording` alive in the box: without renewals the recorder throws
+    /// it away by itself, as after a restart of Tuttofare.
+    pub fn renew_recording(&self, agent_id: &str, recording: &str) {
+        let computers = self.clone();
+        let (agent_id, action) = (
+            agent_id.to_owned(),
+            serde_json::json!({"action": "record_lease", "params": {"id": recording}}),
+        );
+        tokio::spawn(async move {
+            if let Err(error) = computers.drive(&agent_id, &action).await {
+                tracing::debug!(agent = %agent_id, %error, "could not renew a recording");
+            }
+        });
     }
 
     /// Runs a shell command in the box (bash when it has it), waking it first.
@@ -849,6 +1086,8 @@ impl Computers {
     /// Puts idle boxes to sleep every [`SWEEP_EVERY`], also those left awake by an earlier run
     /// of the server.
     pub fn spawn_sweeper(&self) {
+        self.inner.controls.spawn_sweeper();
+        self.spawn_teach_janitor();
         let computers = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SWEEP_EVERY);

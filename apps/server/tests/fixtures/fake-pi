@@ -16,6 +16,7 @@ printf '%s\n' "${ANTHROPIC_API_KEY:-}" > "$HOME/secret"
 printf '%s\n' "${BOAT_API_KEY:-}" > "$HOME/boat-key"
 env | grep '^TUTTOFARE_PROVIDER_KEY_' | sort > "$HOME/provider-env"
 printf '%s\n' "${TUTTOFARE_MCP_TOKEN:-}" > "$HOME/mcp-token"
+printf '%s\n' "${TUTTOFARE_SCREEN_IMAGES:-}" > "$HOME/screen-images"
 echo "fake pi ready" >&2
 last=""
 
