@@ -20,16 +20,31 @@ import { useSpacePath } from '@/lib/space'
 /** More rows than this make the list slow and useless; typing narrows it. */
 const LIMIT = 150
 
-/**
- * A searchable list of every model of the connected providers, grouped by provider. Submits
- * `provider/model` as the form field `name`.
- */
-export function ModelPicker({ name, defaultValue }: { name: string; defaultValue?: string }) {
+interface ModelPickerProps {
+  /** The form field that submits `provider/model`. */
+  name: string
+  defaultValue?: string
+  /** Called with `provider/model` each time the person picks a model. */
+  onPick?: (value: string) => void
+  disabled?: boolean
+}
+
+/** A searchable list of every model of the connected providers, grouped by provider. */
+export function ModelPicker({ name, defaultValue, onPick, disabled = false }: ModelPickerProps) {
   const providers = useQuery(listProvidersOptions(useSpacePath()))
   const inputId = useId()
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<ModelItem | null>(null)
   const [touched, setTouched] = useState(false)
+  // Picks save at once (`onPick`): closing or leaving without one puts the model in use back in the
+  // input, by remounting it. If the input kept the focus (Escape, Enter), the new one takes it back.
+  const [resets, setResets] = useState(0)
+  const [refocus, setRefocus] = useState(false)
+  const reset = () => {
+    setQuery('')
+    setRefocus(document.activeElement?.id === inputId)
+    setResets((n) => n + 1)
+  }
 
   const all = useMemo(() => providers.data?.providers ?? [], [providers.data])
   // Keep an agent's current provider listed even if it was disconnected since.
@@ -79,17 +94,39 @@ export function ModelPicker({ name, defaultValue }: { name: string; defaultValue
   }
 
   return (
-    <div className="grid gap-2">
+    <div
+      className="grid gap-2"
+      // Leaving a closed picker (cleared with the keyboard, say) fires no close.
+      onBlur={(event) => {
+        const open = document.getElementById(inputId)?.getAttribute('aria-expanded') === 'true'
+        if (onPick && !open && !event.currentTarget.contains(event.relatedTarget)) reset()
+      }}
+    >
       <Label htmlFor={inputId}>Model</Label>
       <input type="hidden" name={name} value={value?.value ?? ''} />
       <Combobox<ModelItem>
+        key={resets}
         items={items}
         value={value}
+        onOpenChange={(open) => {
+          if (!open && onPick) reset()
+        }}
         onValueChange={(item) => {
+          if (!item && onPick) return
           setTouched(true)
           setSelected(item)
+          if (item && item.value !== value?.value) onPick?.(item.value)
         }}
-        onInputValueChange={setQuery}
+        onInputValueChange={(text, details) => {
+          // Escape on a closed picker clears the input and the choice: keep the model in use, and
+          // let Escape reach what holds the picker, such as the details sheet.
+          if (onPick && details.reason === 'escape-key') {
+            details.allowPropagation()
+            details.cancel()
+            return
+          }
+          setQuery(text)
+        }}
         filter={matchesQuery}
         itemToStringLabel={(item) => `${item.providerName} · ${item.modelId}`}
         itemToStringValue={(item) => item.value}
@@ -99,8 +136,9 @@ export function ModelPicker({ name, defaultValue }: { name: string; defaultValue
       >
         <ComboboxInput
           id={inputId}
+          autoFocus={refocus}
           placeholder={providers.isPending ? 'Loading models…' : 'Search models, such as sonnet or ollama llama'}
-          disabled={!providers.data}
+          disabled={disabled || !providers.data}
           className="w-full"
         />
         <ComboboxContent>

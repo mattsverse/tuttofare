@@ -11,12 +11,20 @@ import type { AgentFieldValues } from '@/lib/agent-fields'
 import { avatarStyles, randomSeed } from '@/lib/avatars'
 import { cn } from '@/lib/utils'
 
-
 /**
  * Avatar, name, description, model, instructions and sub-agent limit inputs. Read them back with
- * `readAgentFields`. Sub-agents get no limit input: they cannot have sub-agents of their own.
+ * `readAgentFields`. Sub-agents get no limit input: they cannot have sub-agents of their own. An
+ * existing agent's panel switches its model on its own (`AgentModel`), so it leaves that input out.
  */
-export function AgentFields({ defaults, subagent = false }: { defaults?: AgentFieldValues; subagent?: boolean }) {
+export function AgentFields({
+  defaults,
+  subagent = false,
+  withModel = true,
+}: {
+  defaults?: AgentFieldValues
+  subagent?: boolean
+  withModel?: boolean
+}) {
   const descriptionId = useId()
   const instructionsId = useId()
   return (
@@ -34,7 +42,7 @@ export function AgentFields({ defaults, subagent = false }: { defaults?: AgentFi
           placeholder="What this agent is for. Other agents read it to decide whether to message this one. The agent can update it too."
         />
       </div>
-      <ModelPicker name="model" defaultValue={defaults?.model} />
+      {withModel && <ModelPicker name="model" defaultValue={defaults?.model} />}
       <div className="grid gap-2">
         <Label htmlFor={instructionsId}>Instructions</Label>
         <Textarea

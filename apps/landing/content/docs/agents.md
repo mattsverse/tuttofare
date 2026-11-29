@@ -12,7 +12,9 @@ written to `instructions.md` in its home), a **description** and an **avatar**. 
 sidebar, or `POST /api/v1/spaces/{space_id}/agents`.
 
 You can change any of these later; changing the model or instructions restarts the agent's process, and the
-conversation carries on.
+conversation carries on. To switch an agent's model or provider, open its details and pick another model under
+**Model**: it saves at once, and the next reply comes from the new model with the whole conversation so far. A
+running agent stops what it was doing when it switches.
 
 ## Running, stopping, restarting
 
