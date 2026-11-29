@@ -401,10 +401,35 @@ impl Handle {
         self.update(|status| {
             status.busy = false;
             status.settled_at = Some(now_millis());
-            // A settled run waits for nothing; dialogs it opened are gone.
-            status.pending_input.clear();
+            // A settled run waits for nothing, so the dialogs pi opened are gone. Tuttofare's own
+            // questions stay: one can be asked while this settle is on its way (the settle waits
+            // for pi's history), and its asker still waits for the answer.
+            let own = lock(&self.questions);
+            status
+                .pending_input
+                .retain(|request| own.contains_key(&request.id));
         });
-        self.emit(|chat| chat.settle(history));
+        self.emit(|chat| {
+            let mut out = chat.settle(history);
+            // Ask again what is open now, read under the chat lock: a question asked or answered
+            // since the update above has either reached the chat already (and is asked again
+            // here) or reaches it after this, as `ask` and `resolve_own` change the status and
+            // their askers before they tell the chat.
+            let open: Vec<InputRequest> = {
+                let status = lock(&self.status);
+                let own = lock(&self.questions);
+                status
+                    .pending_input
+                    .iter()
+                    .filter(|request| own.contains_key(&request.id))
+                    .cloned()
+                    .collect()
+            };
+            for request in &open {
+                out.extend(chat.ask(request));
+            }
+            out
+        });
     }
 
     fn forward(self: &Arc<Self>, event: &Value) {

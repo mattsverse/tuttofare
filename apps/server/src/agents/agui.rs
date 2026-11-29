@@ -280,6 +280,10 @@ impl Chat {
     /// The agent asked a question: the run ends with an interrupt for every open question.
     pub fn ask(&mut self, request: &InputRequest) -> Vec<Event> {
         let mut out = Vec::new();
+        // A settle asks the questions it keeps again, so one may already be pending.
+        if self.pending.iter().any(|pending| pending.id == request.id) {
+            return out;
+        }
         self.pending.push(request.clone());
         self.open(&mut out);
         let run = self.run.take().unwrap_or_default();
@@ -579,6 +583,23 @@ mod tests {
         assert_eq!(types(&resumed), ["RUN_STARTED", "TOOL_CALL_RESULT"]);
         assert_eq!(resumed[0]["runId"], "run-b");
         assert_eq!(resumed[1]["content"], "Yes");
+    }
+
+    #[test]
+    fn asking_an_open_question_again_changes_nothing() {
+        let mut chat = Chat::new("agent-1");
+        run(&mut chat, &[json!({"type": "agent_start"})]);
+        chat.ask(&question());
+        let again = json(chat.ask(&question()));
+        assert_eq!(types(&again), Vec::<&str>::new());
+        let catch_up = json(chat.catch_up());
+        assert_eq!(
+            catch_up[1]["outcome"]["interrupts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
