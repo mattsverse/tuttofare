@@ -59,8 +59,11 @@ pi-checksums version:
 
 test: test-rust test-web
 
+# nextest runs every test binary in parallel (cargo test runs them one after another); it skips
+# doctests, so those run separately.
 test-rust:
-    cargo test --workspace --locked
+    cargo nextest run --workspace --locked
+    cargo test --workspace --locked --doc
 
 test-web:
     cd packages/api && bun run test

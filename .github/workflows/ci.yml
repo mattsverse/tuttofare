@@ -19,7 +19,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
-# Each job installs only the tools it needs; nextest and watchexec would be compiled from source.
+# Each job installs only the tools it needs. mise would compile nextest from source, so CI installs its
+# prebuilt binary instead; watchexec is only for `just dev`.
 # rust-cache keys on the job id, so each job keeps its own cache (they build different profiles).
 jobs:
   rust-lint:
@@ -46,9 +47,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - run: bun install --frozen-lockfile
       - run: just api-check
       - run: just test-rust
+        env:
+          NEXTEST_PROFILE: ci
 
   web:
     runs-on: ubuntu-latest

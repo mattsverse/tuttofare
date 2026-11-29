@@ -1,0 +1,3 @@
+# CI sets NEXTEST_PROFILE=ci: report every failing test instead of stopping at the first.
+[profile.ci]
+fail-fast = false
