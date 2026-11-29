@@ -12,7 +12,10 @@ import * as z from 'zod/mini'
 export const INPUT_REQUEST_KEY = 'tuttofare:inputRequest'
 
 /** What an answer to an interrupt carries; `answerInput` takes the same fields. */
-export const zInputPayload = z.union([z.object({ value: z.string() }), z.object({ confirmed: z.boolean() })])
+export const zInputPayload = z.union([
+  z.object({ value: z.string(), fields: z.optional(z.record(z.string(), z.string())) }),
+  z.object({ confirmed: z.boolean() }),
+])
 export type InputPayload = z.infer<typeof zInputPayload>
 
 export function inputRequestOf(interrupt: { metadata?: Record<string, unknown> }): InputRequest | undefined {

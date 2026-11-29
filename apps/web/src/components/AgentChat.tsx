@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AgentAvatar } from '@/components/AgentAvatar'
+import { ApprovalQuestion } from '@/components/ApprovalQuestion'
 import { Markdown } from '@/components/Markdown'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
@@ -388,6 +389,11 @@ function Disclosure({ icon, label, children }: { icon: React.ReactNode; label: R
   )
 }
 
+/** Tuttofare's own questions that need more than picking an option. */
+function isApproval(request: InputRequest): boolean {
+  return request.fields.length > 0 || request.owners_only || Boolean(request.sign_in_connector_id)
+}
+
 function QuestionCard({
   request,
   busy,
@@ -408,7 +414,10 @@ function QuestionCard({
         <span className="whitespace-pre-wrap">{request.title || 'The agent needs your input.'}</span>
       </p>
       {request.message && <p className="whitespace-pre-wrap text-muted-foreground">{request.message}</p>}
-      {request.kind === 'select' && (
+      {request.kind === 'select' && isApproval(request) && (
+        <ApprovalQuestion request={request} busy={busy} onAnswer={onAnswer} />
+      )}
+      {request.kind === 'select' && !isApproval(request) && (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => (
             <Button key={option} variant="outline" size="sm" disabled={busy} onClick={() => onAnswer({ value: option })}>
