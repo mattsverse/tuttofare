@@ -996,7 +996,8 @@ impl Inner {
         let io = |error: std::io::Error| format!("could not prepare {}: {error}", dir.display());
         tokio::fs::create_dir_all(&workdir).await.map_err(io)?;
         tokio::fs::create_dir_all(&home).await.map_err(io)?;
-        // Tuttofare owns this file: it lists the space's OpenAI-compatible endpoints.
+        // Tuttofare owns this file: the space's OpenAI-compatible endpoints and built-in provider
+        // base URLs.
         let pi_dir = home.join(".pi").join("agent");
         let models_file = pi_dir.join("models.json");
         let extensions = pi_dir.join("extensions");

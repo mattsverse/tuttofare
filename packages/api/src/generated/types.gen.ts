@@ -122,6 +122,14 @@ export type Avatar = {
  */
 export type AvatarStyle = 'bottts-neutral' | 'pixelbot' | 'voxel-bot' | 'thumbs' | 'notionists-neutral' | 'lorelei-neutral' | 'glass' | 'shapes';
 
+export type BuiltinProviderSettings = {
+    base_url?: string | null;
+    /**
+     * The pi provider id, such as `anthropic`.
+     */
+    provider: string;
+};
+
 /**
  * A connector anyone can install from the catalog.
  */
@@ -662,6 +670,11 @@ export type ProviderKind = 'builtin' | 'custom';
  */
 export type ProviderOption = {
     /**
+     * Where agents send its requests. Built-in: the space's override, `None` for pi's own API.
+     * Custom: the endpoint's URL.
+     */
+    base_url?: string | null;
+    /**
      * Whether agents can use it now: a built-in has its key, a custom one always.
      */
     connected: boolean;
@@ -1077,6 +1090,17 @@ export type UpdateAgentRequest = {
     max_subagents?: number | null;
     model?: string | null;
     name?: string | null;
+};
+
+/**
+ * A built-in provider's settings in the space.
+ */
+export type UpdateBuiltinProviderRequest = {
+    /**
+     * Where to send the provider's requests instead of its own API, such as a proxy or gateway
+     * that speaks the same API (`https://gateway.example.com`). `null` or empty uses pi's own.
+     */
+    base_url?: string | null;
 };
 
 export type UpdateComputerRequest = {
@@ -3107,6 +3131,36 @@ export type ListProvidersResponses = {
 };
 
 export type ListProvidersResponse = ListProvidersResponses[keyof ListProvidersResponses];
+
+export type UpdateBuiltinProviderData = {
+    body: UpdateBuiltinProviderRequest;
+    path: {
+        space_id: string;
+        /**
+         * pi provider id, such as `anthropic`
+         */
+        provider: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/providers/{provider}';
+};
+
+export type UpdateBuiltinProviderErrors = {
+    400: Problem;
+    403: Problem;
+    /**
+     * No such space, or not a built-in provider
+     */
+    404: Problem;
+};
+
+export type UpdateBuiltinProviderError = UpdateBuiltinProviderErrors[keyof UpdateBuiltinProviderErrors];
+
+export type UpdateBuiltinProviderResponses = {
+    200: BuiltinProviderSettings;
+};
+
+export type UpdateBuiltinProviderResponse = UpdateBuiltinProviderResponses[keyof UpdateBuiltinProviderResponses];
 
 export type DeleteSecretSourceData = {
     body?: never;

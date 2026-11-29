@@ -13,13 +13,14 @@ use crate::agents::DesiredState;
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiError, ApiResult, Problem};
-use crate::runtime::BUILTIN_PROVIDERS;
+use crate::runtime::{BUILTIN_PROVIDERS, builtin_for};
 use crate::secrets::SecretSourceKind;
 use crate::time::now_millis;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_providers))
+        .routes(routes!(update_builtin_provider))
         .routes(routes!(list_custom_providers, create_custom_provider))
         .routes(routes!(update_custom_provider, delete_custom_provider))
         .routes(routes!(probe_models))
@@ -56,6 +57,9 @@ pub(super) struct ProviderOption {
     pub custom_provider_id: Option<String>,
     /// Whether agents can use it now: a built-in has its key, a custom one always.
     pub connected: bool,
+    /// Where agents send its requests. Built-in: the space's override, `None` for pi's own API.
+    /// Custom: the endpoint's URL.
+    pub base_url: Option<String>,
     pub models: Vec<ModelOption>,
 }
 
@@ -105,6 +109,21 @@ pub(super) struct ProbeModelsRequest {
     pub custom_provider_id: Option<String>,
 }
 
+/// A built-in provider's settings in the space.
+#[derive(Deserialize, ToSchema)]
+pub(super) struct UpdateBuiltinProviderRequest {
+    /// Where to send the provider's requests instead of its own API, such as a proxy or gateway
+    /// that speaks the same API (`https://gateway.example.com`). `null` or empty uses pi's own.
+    pub base_url: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(super) struct BuiltinProviderSettings {
+    /// The pi provider id, such as `anthropic`.
+    pub provider: String,
+    pub base_url: Option<String>,
+}
+
 #[derive(Serialize, ToSchema)]
 pub(super) struct ProbeModelsResponse {
     pub models: Vec<String>,
@@ -138,6 +157,7 @@ async fn list_providers(
             (Arc::default(), Some(error.to_string()))
         }
     };
+    let base_urls = super::builtin_base_urls(&state.db, &space_id).await?;
     let mut providers = Vec::new();
     for builtin in BUILTIN_PROVIDERS {
         let connected = secrets.iter().any(|secret| secret.name == builtin.env_var);
@@ -154,6 +174,9 @@ async fn list_providers(
                 env_var: Some(builtin.env_var.to_owned()),
                 custom_provider_id: None,
                 connected,
+                base_url: base_urls
+                    .iter()
+                    .find_map(|(id, url)| (id == pi_id).then(|| url.clone())),
                 models: catalog
                     .iter()
                     .filter(|model| model.provider == *pi_id)
@@ -178,6 +201,7 @@ async fn list_providers(
             env_var: None,
             custom_provider_id: Some(custom.id),
             connected: true,
+            base_url: Some(custom.base_url),
             models: custom
                 .models
                 .into_iter()
@@ -197,6 +221,55 @@ async fn list_providers(
         secret_source,
         secret_source_error,
     }))
+}
+
+/// Changes how the space reaches a built-in provider: its base URL. Running agents that use it
+/// restart to pick up the change. Owners only.
+#[utoipa::path(
+    put,
+    path = "/api/v1/spaces/{space_id}/providers/{provider}",
+    tag = "providers",
+    operation_id = "updateBuiltinProvider",
+    params(
+        ("space_id" = String, Path),
+        ("provider" = String, Path, description = "pi provider id, such as `anthropic`"),
+    ),
+    request_body = UpdateBuiltinProviderRequest,
+    responses(
+        (status = OK, body = BuiltinProviderSettings),
+        (status = BAD_REQUEST, body = Problem),
+        (status = FORBIDDEN, body = Problem),
+        (status = NOT_FOUND, body = Problem, description = "No such space, or not a built-in provider"),
+    )
+)]
+async fn update_builtin_provider(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Path((space_id, provider)): Path<(String, String)>,
+    Json(body): Json<UpdateBuiltinProviderRequest>,
+) -> ApiResult<Json<BuiltinProviderSettings>> {
+    crate::spaces::require_owner(&state.db, &current, &space_id).await?;
+    if builtin_for(&provider).is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let base_url = super::validate_builtin_base_url(body.base_url.as_deref().unwrap_or(""))?;
+    if super::set_builtin_base_url(&state.db, &space_id, &provider, base_url.as_deref()).await? {
+        restart_users(&state, &space_id, &provider).await?;
+    }
+    Ok(Json(BuiltinProviderSettings { provider, base_url }))
+}
+
+/// Restarts the space's running agents whose model is on `provider`.
+async fn restart_users(state: &AppState, space_id: &str, provider: &str) -> ApiResult<()> {
+    for agent_id in super::agents_using(&state.db, space_id, provider).await? {
+        let running = crate::agents::get(&state.db, &agent_id)
+            .await?
+            .is_some_and(|agent| agent.desired_state == DesiredState::Running);
+        if running {
+            state.agents.restart(&agent_id).await;
+        }
+    }
+    Ok(())
 }
 
 /// The space's OpenAI-compatible endpoints.
@@ -295,14 +368,7 @@ async fn update_custom_provider(
     }
     row.updated_at = now_millis();
     super::save(&state.db, &row, false).await?;
-    for agent_id in super::agents_using(&state.db, &row.space_id, &row.slug).await? {
-        let running = crate::agents::get(&state.db, &agent_id)
-            .await?
-            .is_some_and(|agent| agent.desired_state == DesiredState::Running);
-        if running {
-            state.agents.restart(&agent_id).await;
-        }
-    }
+    restart_users(&state, &row.space_id, &row.slug).await?;
     Ok(Json(row.view()))
 }
 
