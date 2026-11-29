@@ -32,6 +32,15 @@ landing:
 build-landing:
     cd apps/landing && bun run build
 
+# Build and deploy the site to tuttofare.dev from this checkout (wrangler login or CLOUDFLARE_API_TOKEN).
+# CI does this for each release (.github/workflows/landing.yml).
+deploy-landing: build-landing
+    cd apps/landing && bunx wrangler deploy
+
+# Serve the built site the way Cloudflare does (trailing slashes, 404 page) on http://127.0.0.1:8798.
+preview-landing: build-landing
+    cd apps/landing && bunx wrangler dev --port 8798
+
 # Postgres for local development (TUTTOFARE_POSTGRES_PORT picks the host port): `just dev-postgres` then
 # TUTTOFARE_DATABASE_URL=postgres://tuttofare:tuttofare@127.0.0.1:5432/tuttofare just dev
 dev-postgres:

@@ -1,0 +1,17 @@
+// The site is static: Workers Static Assets serves dist/client (`just build-landing`) with no Worker script.
+// Deployed by .github/workflows/landing.yml on each release, and as pull request previews.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "tuttofare-landing",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist/client",
+    // Pages are built as docs/<slug>/index.html but linked, canonicalized and listed in the sitemap without a
+    // trailing slash, so serve them there instead of redirecting to /docs/<slug>/.
+    "html_handling": "drop-trailing-slash",
+    // Unknown paths get the prerendered 404 page.
+    "not_found_handling": "404-page"
+  },
+  // Pull request previews are aliased version URLs on workers.dev (pr-<number>-tuttofare-landing.…).
+  "preview_urls": true
+}

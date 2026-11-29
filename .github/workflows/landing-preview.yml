@@ -1,0 +1,51 @@
+# Previews the site and docs for a pull request labelled `preview`, and again on every push while the label
+# stays. Each preview is a new version of the tuttofare-landing Worker, uploaded without deploying it, at
+# https://pr-<number>-tuttofare-landing.<subdomain>.workers.dev; the pull request links it as a deployment.
+# Previews are public and say noindex. Pull requests from forks get none: they have no access to secrets.
+name: landing-preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: landing-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'preview') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: landing-preview
+      url: ${{ steps.upload.outputs.url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: bun just
+      - run: bun install --frozen-lockfile
+      - run: just build-landing
+      # Keep previews out of search results. Production ships no _headers file.
+      - run: |
+          printf '/*\n  X-Robots-Tag: noindex\n' > apps/landing/dist/client/_headers
+      - id: upload
+        working-directory: apps/landing
+        run: |
+          bunx wrangler versions upload --preview-alias "pr-${PR}" --message "PR #${PR} at ${SHA}"
+          url=$(jq -r 'select(.type == "version-upload") | .preview_alias_url // .preview_url' "$WRANGLER_OUTPUT_FILE_PATH")
+          echo "url=${url}" >> "$GITHUB_OUTPUT"
+          echo "Preview: ${url}" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.json
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

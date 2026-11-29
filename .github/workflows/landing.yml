@@ -1,0 +1,50 @@
+# Deploys the site and docs (apps/landing) to the tuttofare-landing Worker at tuttofare.dev, built from a
+# release tag, so the live docs always describe the newest release. Called by release-please.yml for each
+# release; run it by hand to ship a docs fix from main between releases, or to roll back to an older tag.
+# A release that didn't touch the site redeploys the same files: Wrangler uploads only changed assets.
+name: landing
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Tag or branch to deploy, e.g. v0.2.0
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or branch to deploy, e.g. v0.2.0 or main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Deploys run one at a time, in order: a later one is never overwritten by an earlier one finishing late.
+concurrency:
+  group: landing-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: landing
+      url: https://tuttofare.dev
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: bun just
+      - run: bun install --frozen-lockfile
+      - run: just build-landing
+      - working-directory: apps/landing
+        run: bunx wrangler deploy --message "${REF}"
+        env:
+          REF: ${{ inputs.ref }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

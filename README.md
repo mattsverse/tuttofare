@@ -9,7 +9,7 @@ Run persistent agents. One Rust binary serves the API and the embedded web app.
 | `apps/server` | Rust server (axum, utoipa, sqlx). Binary: `tuttofare`. |
 | `apps/server/migrations/{sqlite,postgres}` | One migration per backend, same file name in both. |
 | `apps/web` | Vite + React 19 app (react-router, TanStack Query, TanStack AI, Tailwind v4, shadcn/ui on Base UI). Its chat reads the server's AG-UI stream with TanStack AI (`src/lib/agent-connection.ts`). |
-| `apps/landing` | The public site and documentation: TanStack Start, prerendered to static HTML (`just landing`, `just build-landing` → `apps/landing/dist/client`). Docs are Markdown in `apps/landing/content/docs`, loaded with [content-collections](https://www.content-collections.dev) (`content-collections.ts`): front matter sets the title, description, sidebar group and order. |
+| `apps/landing` | The public site and documentation: TanStack Start, prerendered to static HTML (`just landing`, `just build-landing` → `apps/landing/dist/client`), served by a Cloudflare Worker's static assets (`wrangler.jsonc`). Each release deploys it to tuttofare.dev (`.github/workflows/landing.yml`); label a pull request `preview` for a preview URL. Docs are Markdown in `apps/landing/content/docs`, loaded with [content-collections](https://www.content-collections.dev) (`content-collections.ts`): front matter sets the title, description, sidebar group and order. |
 | `packages/api` | `@tuttofare/api`: the typed client generated from the server's OpenAPI document. |
 
 ## Develop
