@@ -97,6 +97,12 @@ export type AgentStatusEvent = {
 export type AnswerInputRequest = {
     confirmed?: boolean | null;
     /**
+     * The question's `fields` filled in, by name. They go with its first option.
+     */
+    fields?: {
+        [key: string]: string;
+    };
+    /**
      * The AG-UI run id the client resumes as; the agent's continued work streams under it.
      */
     run_id?: string | null;
@@ -547,6 +553,33 @@ export type InfisicalConfig = {
 };
 
 /**
+ * A value a person fills in with their answer, such as an API key for a connector an agent
+ * adds. The agent never sees secret ones.
+ */
+export type InputField = {
+    description?: string | null;
+    label: string;
+    /**
+     * The key it goes under in `fields`.
+     */
+    name: string;
+    /**
+     * When set, the value must be one of these.
+     */
+    options: Array<string>;
+    placeholder?: string | null;
+    required: boolean;
+    /**
+     * Typed hidden, such as a password or an API key.
+     */
+    secret: boolean;
+    /**
+     * What it starts as.
+     */
+    value?: string | null;
+};
+
+/**
  * What an input holds.
  */
 export type InputFormat = 'password' | 'uri';
@@ -564,12 +597,25 @@ export type InputRequest = {
      * When pi gives up and answers by itself, in epoch milliseconds.
      */
     expires_at?: number | null;
+    /**
+     * Values to fill in and send as `fields` with the first option (Tuttofare's own questions
+     * only). The other options ignore them.
+     */
+    fields: Array<InputField>;
     id: string;
     kind: InputKind;
     message?: string | null;
     options: Array<string>;
+    /**
+     * Only an owner of the agent's space may pick an option; others may only dismiss it.
+     */
+    owners_only: boolean;
     placeholder?: string | null;
     prefill?: string | null;
+    /**
+     * A connector to sign in to. The question answers itself once someone has signed in.
+     */
+    sign_in_connector_id?: string | null;
     title: string;
 };
 

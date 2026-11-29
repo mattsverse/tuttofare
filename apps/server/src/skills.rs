@@ -14,7 +14,7 @@
 //! At launch, and whenever its skills change, Tuttofare writes each of an agent's skills to
 //! `~/.pi/agent/skills/<name>/SKILL.md` (Tuttofare owns that directory). pi lists each skill's
 //! name and description in the system prompt and reads `SKILL.md` when a task calls for it, so a
-//! changed body takes effect at once. A running agent also reloads (`/tuttofare-reload-skills`,
+//! changed body takes effect at once. A running agent also reloads (`/tuttofare-reload`,
 //! also from [`EXTENSION`]) to see added, renamed and deleted skills, after its current work if it
 //! is busy, instead of restarting.
 
@@ -34,8 +34,9 @@ use crate::time::now_millis;
 /// The pi extension with the reload command and the confirmation before a skill is used. Written
 /// to every agent's extensions.
 pub const EXTENSION: &str = include_str!("skills/extension.ts");
-/// The command that makes a running pi read its skills again. `extension.ts` registers it.
-pub const RELOAD_COMMAND: &str = "/tuttofare-reload-skills";
+/// The command that makes a running pi read its skills and connectors (`mcp.json`) again.
+/// `extension.ts` registers it.
+pub const RELOAD_COMMAND: &str = "/tuttofare-reload";
 
 const MAX_NAME: usize = 64;
 const MAX_DESCRIPTION: usize = 1024;

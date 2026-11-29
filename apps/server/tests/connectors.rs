@@ -613,3 +613,377 @@ async fn installs_connectors_from_the_catalog() {
         "the catalog is cached"
     );
 }
+
+// --- Agents adding connectors ----------------------------------------------------------------
+
+/// Starts an agent tool call that may wait for a person; await the handle for its answer.
+fn start_tool(app: &TestApp, agent: &str, call: &Value) -> tokio::task::JoinHandle<Value> {
+    let (agents, agent, call) = (app.agents.clone(), agent.to_owned(), call.to_string());
+    tokio::spawn(async move { tuttofare_server::agents::tools::run(&agents, &agent, &call).await })
+}
+
+async fn run_tool(app: &TestApp, agent: &str, call: &Value) -> Value {
+    tuttofare_server::agents::tools::run(&app.agents, agent, &call.to_string()).await
+}
+
+/// Waits for one of Tuttofare's own questions in `agent`'s conversation, other than `not`.
+async fn own_question(app: &TestApp, agent: &str, not: &str) -> Value {
+    let own = |request: &Value| {
+        let id = request["id"].as_str().unwrap();
+        id.starts_with("tuttofare-") && id != not
+    };
+    let status = app
+        .wait_for(agent, |status| {
+            status["pending_input"]
+                .as_array()
+                .is_some_and(|requests| requests.iter().any(own))
+        })
+        .await;
+    status["status"]["pending_input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|request| own(request))
+        .unwrap()
+        .clone()
+}
+
+async fn answer_as(
+    app: &TestApp,
+    cookie: &str,
+    agent: &str,
+    question: &Value,
+    body: Value,
+) -> (StatusCode, Value) {
+    let path = format!(
+        "/api/v1/agents/{agent}/input/{}",
+        question["id"].as_str().unwrap()
+    );
+    app.call_as(cookie, "POST", &path, Some(body)).await
+}
+
+/// A member (not an owner) of the test app's space; returns their session cookie.
+async fn member(app: &TestApp) -> String {
+    let (status, invite) = app
+        .call("POST", &app.s("/invites"), Some(json!({"role": "member"})))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{invite}");
+    app.sign_up(invite["url"].as_str().unwrap(), "m@example.com")
+        .await
+}
+
+async fn wait_for_commands(app: &TestApp, agent: &str, count: usize) -> Vec<String> {
+    let path = app.dir.path().join(format!("agents/{agent}/home/commands"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let commands: Vec<String> = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        if commands.len() >= count {
+            return commands;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "only {commands:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+fn mcp_json(app: &TestApp, agent: &str) -> Value {
+    let path = app
+        .dir
+        .path()
+        .join(format!("agents/{agent}/home/.pi/agent/mcp.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The result of the agent's `search_connectors`.
+async fn search(app: &TestApp, agent: &str, query: &str) -> Value {
+    let call = json!({"tool": "search_connectors", "params": {"query": query}});
+    let found = run_tool(app, agent, &call).await;
+    assert_eq!(found["ok"], true, "{found}");
+    found["result"].clone()
+}
+
+/// Why the agent's `add_connector` with `params` is refused without asking anyone.
+async fn add_refused(app: &TestApp, agent: &str, params: Value) -> String {
+    let answer = run_tool(
+        app,
+        agent,
+        &json!({"tool": "add_connector", "params": params}),
+    )
+    .await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    answer["error"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn agents_add_catalog_connectors_once_an_owner_approves() {
+    let fake = start_fake().await;
+    let app = test_app().await;
+    app.connectors
+        .set_catalog_url(&format!("{}/catalog/index.json", base(&fake)));
+    app.connectors
+        .set_local_addr("127.0.0.1:8787".parse().unwrap());
+    let agent = app.create_agent().await;
+    app.wait_for(&agent, is_state("running")).await;
+    // Started without connectors, it still has a token for those it adds later.
+    let token = agent_token(&app, &agent, "").await;
+
+    let found = search(&app, &agent, "keyed").await;
+    assert_eq!(found["space"], json!([]));
+    let entry = &found["catalog"][0];
+    assert_eq!(entry["catalog_id"], "keyed");
+    assert_eq!(entry["inputs"][0]["name"], "api_key");
+    assert_eq!(entry["inputs"][0]["secret"], true);
+    assert!(search(&app, &agent, "calendar").await["note"].is_string());
+
+    // Agents never pass secrets.
+    let secret = json!({"catalog_id": "keyed", "inputs": {"api_key": "k1"}});
+    assert!(add_refused(&app, &agent, secret).await.contains("secret"));
+
+    let call = start_tool(
+        &app,
+        &agent,
+        &json!({"tool": "add_connector", "params": {"catalog_id": "keyed", "name": "Keys", "inputs": {"path": "keyed"}}}),
+    );
+    let question = own_question(&app, &agent, "").await;
+    assert!(
+        question["title"].as_str().unwrap().contains("Keys"),
+        "{question}"
+    );
+    assert_eq!(question["owners_only"], true);
+    assert_eq!(question["options"], json!(["Approve", "Deny"]));
+    assert_eq!(question["fields"][0]["name"], "api_key");
+    assert_eq!(question["fields"][0]["secret"], true);
+    assert_eq!(question["fields"][0]["value"], Value::Null);
+    assert_eq!(question["fields"][1]["value"], "keyed");
+
+    // Members may not approve it, and fields the question lacks are refused.
+    let bob = member(&app).await;
+    let (status, problem) = answer_as(
+        &app,
+        &bob,
+        &agent,
+        &question,
+        json!({"value": "Approve", "fields": {"api_key": "k1"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{problem}");
+    assert_eq!(problem["code"], "owners_only");
+    let (status, _) = answer_as(
+        &app,
+        &app.cookie,
+        &agent,
+        &question,
+        json!({"value": "Approve", "fields": {"nope": "x"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, problem) = answer_as(
+        &app,
+        &app.cookie,
+        &agent,
+        &question,
+        json!({"value": "Approve", "fields": {"api_key": "k1", "path": "keyed"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{problem}");
+    let added = call.await.unwrap();
+    assert_eq!(added["ok"], true, "{added}");
+    assert_eq!(added["result"]["id"], "keyed");
+    assert_eq!(added["result"]["ready"], true);
+    assert!(!added.to_string().contains("k1"), "the agent never sees it");
+
+    let (_, list) = app.call("GET", &app.s("/connectors"), None).await;
+    assert_eq!(list[0]["catalog_id"], "keyed");
+    assert_eq!(list[0]["name"], "Keys", "the name the owner approved");
+    let id = list[0]["id"].as_str().unwrap().to_owned();
+    let (_, used) = app
+        .call("GET", &format!("/api/v1/agents/{agent}/connectors"), None)
+        .await;
+    assert_eq!(used["connector_ids"], json!([id]));
+
+    // It reloads rather than restarting, and its token reaches the new connector.
+    assert_eq!(
+        wait_for_commands(&app, &agent, 1).await,
+        ["/tuttofare-reload"]
+    );
+    assert!(mcp_json(&app, &agent)["mcpServers"]["keyed"]["url"].is_string());
+    let (_, status) = app
+        .call("GET", &format!("/api/v1/agents/{agent}"), None)
+        .await;
+    assert_eq!(status["status"]["restarts"], 0);
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    let (status, _, _) = via_proxy(&app, &id, &token, &initialize).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let found = search(&app, &agent, "").await;
+    assert_eq!(found["space"][0]["enabled_for_you"], true);
+    assert_eq!(found["catalog"][0]["installed_as"], json!(["keyed"]));
+    let again = add_refused(&app, &agent, json!({"catalog_id": "keyed"})).await;
+    assert!(again.contains("use_connector"), "{again}");
+}
+
+#[tokio::test]
+async fn agents_add_servers_by_hand_with_the_person_entering_headers() {
+    let fake = start_fake().await;
+    let app = test_app().await;
+    let agent = app.create_agent().await;
+    app.wait_for(&agent, is_state("running")).await;
+    let params = json!({
+        "name": "Keyed Tools",
+        "url": format!("{}/keyed", base(&fake)),
+        "auth_kind": "headers",
+        "header_names": ["X-Api-Key"],
+    });
+    let call = json!({"tool": "add_connector", "params": params});
+
+    // Denied: nothing is added.
+    let pending = start_tool(&app, &agent, &call);
+    let question = own_question(&app, &agent, "").await;
+    assert_eq!(question["fields"][0]["name"], "X-Api-Key");
+    assert_eq!(question["fields"][0]["secret"], true);
+    answer_as(
+        &app,
+        &app.cookie,
+        &agent,
+        &question,
+        json!({"value": "Deny"}),
+    )
+    .await;
+    let denied = pending.await.unwrap();
+    assert_eq!(denied["ok"], false, "{denied}");
+    let (_, list) = app.call("GET", &app.s("/connectors"), None).await;
+    assert_eq!(list, json!([]));
+
+    let pending = start_tool(&app, &agent, &call);
+    let second = own_question(&app, &agent, question["id"].as_str().unwrap()).await;
+    let (status, problem) = answer_as(
+        &app,
+        &app.cookie,
+        &agent,
+        &second,
+        json!({"value": "Approve", "fields": {"X-Api-Key": "k1"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{problem}");
+    let added = pending.await.unwrap();
+    assert_eq!(added["ok"], true, "{added}");
+    assert_eq!(added["result"]["id"], "keyed-tools");
+    let (_, list) = app.call("GET", &app.s("/connectors"), None).await;
+    let id = list[0]["id"].as_str().unwrap();
+    let (status, checked) = app
+        .call("POST", &format!("/api/v1/connectors/{id}/check"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+}
+
+#[tokio::test]
+async fn agents_wait_for_an_owner_to_sign_in() {
+    let fake = start_fake().await;
+    let app = test_app().await;
+    let base = base(&fake);
+    let (status, connector) = app
+        .call(
+            "POST",
+            &app.s("/connectors"),
+            Some(json!({"name": "Linear", "url": format!("{base}/mcp"), "auth_kind": "oauth"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{connector}");
+    let id = connector["id"].as_str().unwrap().to_owned();
+    let agent = app.create_agent().await;
+    app.wait_for(&agent, is_state("running")).await;
+
+    let call = start_tool(
+        &app,
+        &agent,
+        &json!({"tool": "use_connector", "params": {"id": "linear"}}),
+    );
+    let approval = own_question(&app, &agent, "").await;
+    assert_eq!(approval["owners_only"], false, "members turn connectors on");
+    let bob = member(&app).await;
+    let (status, problem) =
+        answer_as(&app, &bob, &agent, &approval, json!({"value": "Approve"})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{problem}");
+
+    let sign_in = own_question(&app, &agent, approval["id"].as_str().unwrap()).await;
+    assert_eq!(sign_in["sign_in_connector_id"], id.as_str());
+    assert_eq!(sign_in["owners_only"], true);
+    // Only Tuttofare answers "Signed in".
+    let (status, _) = answer_as(
+        &app,
+        &app.cookie,
+        &agent,
+        &sign_in,
+        json!({"value": "Signed in"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    sign_in_as_owner(&app, &fake, &id).await;
+
+    let used = call.await.unwrap();
+    assert_eq!(used["ok"], true, "{used}");
+    assert_eq!(used["result"]["ready"], true);
+    assert_eq!(used["result"]["outcome"], "enabled");
+    let (_, status) = app
+        .call("GET", &format!("/api/v1/agents/{agent}"), None)
+        .await;
+    assert_eq!(status["status"]["restarts"], 0, "a sign-in reloads, too");
+}
+
+/// Signs in to the OAuth connector `id` as the owner, as the browser would.
+async fn sign_in_as_owner(app: &TestApp, fake: &Shared, id: &str) {
+    let (_, started) = app
+        .call(
+            "POST",
+            &format!("/api/v1/connectors/{id}/oauth/start"),
+            None,
+        )
+        .await;
+    let url = reqwest::Url::parse(started["authorization_url"].as_str().unwrap()).unwrap();
+    let query: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    query["code_challenge"].clone_into(&mut fake.lock().unwrap().challenge);
+    let location = callback(app, &format!("state={}&code=code-1", query["state"])).await;
+    assert!(location.contains("connected="), "{location}");
+}
+
+#[tokio::test]
+async fn a_sign_in_while_approval_waits_counts() {
+    let fake = start_fake().await;
+    let app = test_app().await;
+    let (_, connector) = app
+        .call(
+            "POST",
+            &app.s("/connectors"),
+            Some(json!({"name": "Linear", "url": format!("{}/mcp", base(&fake)), "auth_kind": "oauth"})),
+        )
+        .await;
+    let id = connector["id"].as_str().unwrap().to_owned();
+    let agent = app.create_agent().await;
+    app.wait_for(&agent, is_state("running")).await;
+
+    let call = start_tool(
+        &app,
+        &agent,
+        &json!({"tool": "use_connector", "params": {"id": "linear"}}),
+    );
+    let approval = own_question(&app, &agent, "").await;
+    // Someone signs in from Settings before approving: no sign-in question follows.
+    sign_in_as_owner(&app, &fake, &id).await;
+    let (status, _) = answer_as(
+        &app,
+        &app.cookie,
+        &agent,
+        &approval,
+        json!({"value": "Approve"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let used = call.await.unwrap();
+    assert_eq!(used["ok"], true, "{used}");
+    assert_eq!(used["result"]["ready"], true);
+}

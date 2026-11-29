@@ -111,10 +111,7 @@ async fn people_write_skills_and_turn_them_on_per_agent() {
          # Deploy\n\nRun `make deploy`.\n"
     );
     // The running agent reloads rather than restarting.
-    assert_eq!(
-        wait_for_commands(&app, &id, 1).await,
-        ["/tuttofare-reload-skills"]
-    );
+    assert_eq!(wait_for_commands(&app, &id, 1).await, ["/tuttofare-reload"]);
     let (_, agent) = app.call("GET", &format!("/api/v1/agents/{id}"), None).await;
     assert_eq!(agent["status"]["restarts"], 0);
 

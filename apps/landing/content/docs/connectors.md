@@ -41,8 +41,25 @@ fills in; installing it creates an ordinary connector you can edit afterwards.
 
 Set `TUTTOFARE_CONNECTOR_CATALOG` to use another catalog, or to an empty value to turn it off.
 
+## Agents adding connectors
+
+When a task needs a service it has no tools for, an agent can find and add a connector itself, and a person
+approves each step in the chat:
+
+1. `search_connectors` looks through the space's connectors first, then the catalog.
+2. `use_connector` switches on one of the space's connectors for the agent. Any member can approve it.
+3. `add_connector` adds a catalog entry, or a server described by hand (its URL, a name and how it
+   authenticates), to the space and switches it on for the agent. Only an owner can approve it, as on the
+   Connectors page.
+
+The agent never handles credentials. It proposes the connector without them, and the approval card asks the
+person for the API key, the header values or other secret inputs. If the connector uses OAuth, a **Sign in**
+card follows, and the agent waits until an owner has signed in or picked **Skip**. The new tools arrive once
+the agent's current turn ends. Sub-agents cannot add connectors.
+
 ## Good to know
 
 - **Check connection** lists the server's tools.
-- Editing a connector, finishing a sign-in or changing an agent's connectors restarts the agents concerned.
+- Editing a connector, finishing a sign-in or changing an agent's connectors doesn't restart anything. The
+  agents concerned reconnect once their current work is done.
 - The server makes these requests itself, so a connector can reach whatever the server can reach.

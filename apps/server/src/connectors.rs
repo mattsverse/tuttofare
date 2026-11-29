@@ -12,6 +12,7 @@
 //!
 //! Credentials are encrypted like secrets, with the space and connector bound as associated data.
 
+mod agent_tools;
 mod catalog;
 mod mcp;
 mod oauth;
@@ -24,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use utoipa::ToSchema;
 
+pub(crate) use agent_tools::{AddParams, add_connector, search_connectors, use_connector};
 pub use catalog::{CatalogEntry, CatalogInput, InputFormat};
 pub use proxy::router as proxy_router;
 pub use routes::router;
@@ -183,6 +185,11 @@ impl Row {
         AuthKind::parse(&self.auth_kind)
     }
 
+    /// Whether agents can use it now: an OAuth connector needs a sign-in, others are always ready.
+    fn ready(&self) -> bool {
+        self.auth_kind() != AuthKind::OAuth || self.oauth_authorized_at.is_some()
+    }
+
     fn view(&self, cipher: &Cipher) -> Connector {
         let auth_kind = self.auth_kind();
         Connector {
@@ -197,7 +204,7 @@ impl Row {
             oauth_client_id: self.oauth_client_id.clone(),
             has_oauth_client_secret: self.credentials(cipher).client_secret.is_some(),
             oauth_scope: self.oauth_scope.clone(),
-            ready: auth_kind != AuthKind::OAuth || self.oauth_authorized_at.is_some(),
+            ready: self.ready(),
             oauth_authorized_at: self.oauth_authorized_at,
             auth_error: self.auth_error.clone(),
             catalog_id: self.catalog_id.clone(),
@@ -579,6 +586,21 @@ async fn connector_ids_for_agent(db: &Db, agent_id: &str) -> ApiResult<Vec<Strin
     .await?)
 }
 
+/// Turns the connector on for the agent, if it is not already. One row, so concurrent calls for
+/// different connectors never drop each other's.
+async fn add_agent_connector(db: &Db, agent_id: &str, connector_id: &str) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO agent_connectors (agent_id, connector_id, created_at) VALUES ($1, $2, $3) \
+         ON CONFLICT (agent_id, connector_id) DO NOTHING",
+    )
+    .bind(agent_id)
+    .bind(connector_id)
+    .bind(now_millis())
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
 /// Gives agent `to` the connectors agent `from` uses, such as a new sub-agent its parent's.
 pub(crate) async fn copy_agent_connectors(db: &Db, from: &str, to: &str) -> ApiResult<()> {
     let ids = connector_ids_for_agent(db, from).await?;
@@ -702,22 +724,20 @@ impl Connectors {
         format!("{}{}", self.inner.origin, routes::CLIENT_METADATA_PATH)
     }
 
-    /// The `mcp.json` and environment for an agent's launch. `None` when it uses no connectors,
-    /// or when this server has no address for pi to reach yet.
-    pub(crate) async fn agent_config(
-        &self,
-        agent_id: &str,
-    ) -> ApiResult<(Option<Value>, Vec<(String, String)>)> {
+    /// The agent's `mcp.json`: one server per connector it uses, each reached through [`proxy`]
+    /// with the token in [`TOKEN_ENV_VAR`] ([`Self::issue_agent_token`]). `None` when it uses no
+    /// connectors, or when this server has no address for pi to reach yet.
+    pub(crate) async fn mcp_config(&self, agent_id: &str) -> ApiResult<Option<Value>> {
         let rows = rows_for_agent(&self.inner.db, agent_id).await?;
-        let local_url = self.inner.local_url.get();
-        if rows.is_empty() || local_url.is_none() {
-            self.revoke_agent(agent_id);
+        let Some(local_url) = self.inner.local_url.get() else {
             if !rows.is_empty() {
                 tracing::warn!(agent = %agent_id, "no local address yet; connectors are left out");
             }
-            return Ok((None, Vec::new()));
+            return Ok(None);
+        };
+        if rows.is_empty() {
+            return Ok(None);
         }
-        let local_url = local_url.map_or("", String::as_str);
         let mut servers = serde_json::Map::new();
         for row in &rows {
             let description = if row.description.is_empty() {
@@ -733,11 +753,7 @@ impl Connectors {
             });
             servers.insert(row.slug.clone(), server);
         }
-        let token = self.issue_agent_token(agent_id);
-        Ok((
-            Some(json!({"mcpServers": servers})),
-            vec![(TOKEN_ENV_VAR.to_owned(), token)],
-        ))
+        Ok(Some(json!({"mcpServers": servers})))
     }
 
     /// A new token for the agent's process, replacing the one before.

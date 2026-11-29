@@ -7,7 +7,7 @@
 //! Files live in `<agents_dir>/<id>/`: `home` (pi settings and credentials), `work` (the working
 //! directory) and `sessions` (conversation history, resumed with `--continue`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,55 @@ pub struct InputRequest {
     pub prefill: Option<String>,
     /// When pi gives up and answers by itself, in epoch milliseconds.
     pub expires_at: Option<i64>,
+    /// Values to fill in and send as `fields` with the first option (Tuttofare's own questions
+    /// only). The other options ignore them.
+    pub fields: Vec<InputField>,
+    /// Only an owner of the agent's space may pick an option; others may only dismiss it.
+    pub owners_only: bool,
+    /// A connector to sign in to. The question answers itself once someone has signed in.
+    pub sign_in_connector_id: Option<String>,
 }
+
+/// A value a person fills in with their answer, such as an API key for a connector an agent
+/// adds. The agent never sees secret ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct InputField {
+    /// The key it goes under in `fields`.
+    pub name: String,
+    pub label: String,
+    pub description: Option<String>,
+    /// Typed hidden, such as a password or an API key.
+    pub secret: bool,
+    pub required: bool,
+    /// When set, the value must be one of these.
+    pub options: Vec<String>,
+    /// What it starts as.
+    pub value: Option<String>,
+    pub placeholder: Option<String>,
+}
+
+/// A question Tuttofare asks a person in an agent's conversation ([`Supervisor::ask`]).
+#[derive(Debug, Clone, Default)]
+pub struct Question {
+    pub title: String,
+    pub message: Option<String>,
+    pub options: Vec<String>,
+    pub fields: Vec<InputField>,
+    pub owners_only: bool,
+    pub sign_in_connector_id: Option<String>,
+}
+
+/// A person's answer to a [`Question`]: the option picked and, for the first option, the
+/// fields filled in (by name; only those the question has).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub choice: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+/// What a sign-in question ([`Question::sign_in_connector_id`]) is answered with once someone
+/// has signed in. It is not one of the question's options, so only Tuttofare can give it.
+pub const SIGNED_IN: &str = "Signed in";
 
 impl InputRequest {
     /// Reads a pi `extension_ui_request` that opens a dialog.
@@ -137,6 +185,9 @@ impl InputRequest {
             expires_at: event["timeout"]
                 .as_i64()
                 .map(|timeout| now_millis() + timeout),
+            fields: Vec::new(),
+            owners_only: false,
+            sign_in_connector_id: None,
         })
     }
 }
@@ -199,8 +250,9 @@ struct Inner {
     agents_dir: PathBuf,
     handles: Mutex<HashMap<String, Arc<Handle>>>,
     changes: broadcast::Sender<StatusChange>,
-    /// Held while an agent's skill files are rewritten, so two writes never interleave.
-    skill_files: tokio::sync::Mutex<()>,
+    /// Held while an agent's skill files or `mcp.json` are rewritten, so two writes never
+    /// interleave.
+    files: tokio::sync::Mutex<()>,
 }
 
 struct Handle {
@@ -212,11 +264,12 @@ struct Handle {
     /// that catches up under it misses nothing and sees nothing twice.
     chat: Mutex<Chat>,
     process: Mutex<Option<Arc<PiProcess>>>,
-    /// Its skills changed while pi was starting, possibly after pi read them: reload once ready.
-    reload_skills: AtomicBool,
+    /// Its skills or connectors changed while pi was starting, possibly after pi read them:
+    /// reload once ready.
+    reload: AtomicBool,
     /// Questions Tuttofare itself asks a person ([`Supervisor::ask_person`]), by request id, with
     /// where the answer goes. Each is also in `status.pending_input` while it waits.
-    questions: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    questions: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
     /// Set while an abort is under way: new questions are refused rather than asked, so none
     /// holds up the run that is stopping.
     questions_closed: AtomicBool,
@@ -336,7 +389,7 @@ impl Supervisor {
                 agents_dir,
                 handles: Mutex::default(),
                 changes: broadcast::channel(EVENT_BUFFER).0,
-                skill_files: tokio::sync::Mutex::default(),
+                files: tokio::sync::Mutex::default(),
             }),
         })
     }
@@ -358,13 +411,17 @@ impl Supervisor {
         id: &str,
         request_id: &str,
         answer: InputAnswer,
+        fields: BTreeMap<String, String>,
     ) -> Result<(), AnswerError> {
         let handle = lock(&self.inner.handles)
             .get(id)
             .cloned()
             .ok_or(AnswerError::NotPending)?;
         if lock(&handle.questions).contains_key(request_id) {
-            return answer_own(&handle, request_id, answer);
+            return answer_own(&handle, request_id, answer, fields);
+        }
+        if !fields.is_empty() {
+            return Err(AnswerError::Mismatch);
         }
         let kind = lock(&handle.status)
             .pending_input
@@ -397,6 +454,17 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Whether only an owner of the agent's space may answer `request_id` with an option.
+    #[must_use]
+    pub fn owners_only(&self, id: &str, request_id: &str) -> bool {
+        lock(&self.inner.handles).get(id).is_some_and(|handle| {
+            lock(&handle.status)
+                .pending_input
+                .iter()
+                .any(|request| request.id == request_id && request.owners_only)
+        })
+    }
+
     /// Asks a person to pick one of `options` in the agent's conversation, as a question that
     /// Tuttofare answers rather than pi. Waits until someone answers; `None` when the question
     /// went away unanswered, such as when the agent stopped or the person dismissed it.
@@ -407,16 +475,31 @@ impl Supervisor {
         message: Option<String>,
         options: &[&str],
     ) -> Option<String> {
+        let question = Question {
+            title,
+            message,
+            options: options.iter().map(|&option| option.to_owned()).collect(),
+            ..Question::default()
+        };
+        self.ask(id, question).await.map(|answer| answer.choice)
+    }
+
+    /// Asks `question` in the agent's conversation, like [`Self::ask_person`], and returns the
+    /// option picked with the fields filled in.
+    pub async fn ask(&self, id: &str, question: Question) -> Option<Answer> {
         let handle = self.handle(id);
         let request = InputRequest {
             id: format!("tuttofare-{}", uuid::Uuid::now_v7()),
             kind: InputKind::Select,
-            title,
-            message,
-            options: options.iter().map(|&option| option.to_owned()).collect(),
+            title: question.title,
+            message: question.message,
+            options: question.options,
             placeholder: None,
             prefill: None,
             expires_at: None,
+            fields: question.fields,
+            owners_only: question.owners_only,
+            sign_in_connector_id: question.sign_in_connector_id,
         };
         let (answer, answered) = oneshot::channel();
         let mut asked = false;
@@ -434,6 +517,29 @@ impl Supervisor {
         }
         handle.emit(|chat| chat.ask(&request));
         answered.await.ok()
+    }
+
+    /// Answers every question waiting for a sign-in to `connector_id` with [`SIGNED_IN`].
+    pub fn signed_in(&self, connector_id: &str) {
+        let handles: Vec<Arc<Handle>> = lock(&self.inner.handles).values().cloned().collect();
+        for handle in handles {
+            let waiting: Vec<String> = lock(&handle.status)
+                .pending_input
+                .iter()
+                .filter(|request| request.sign_in_connector_id.as_deref() == Some(connector_id))
+                .map(|request| request.id.clone())
+                .collect();
+            for request_id in waiting {
+                resolve_own(
+                    &handle,
+                    &request_id,
+                    Some(Answer {
+                        choice: SIGNED_IN.to_owned(),
+                        fields: BTreeMap::new(),
+                    }),
+                );
+            }
+        }
     }
 
     /// Aborts the agent's current work. Tuttofare's own questions ([`Self::ask_person`]) are
@@ -624,19 +730,38 @@ impl Supervisor {
                 tracing::warn!(agent = %id, %error, "could not write the agent's skills");
                 continue;
             }
-            let Some(handle) = lock(&self.inner.handles).get(id).cloned() else {
-                // Never started: its next launch writes the files.
+            self.reload_later(id).await;
+        }
+    }
+
+    /// Rewrites `mcp.json` of each agent after its connectors changed, and has those running
+    /// connect again, as [`Self::refresh_skills`] does for skills. Nothing restarts, so a run in
+    /// progress keeps going and the new set arrives once it settles.
+    pub async fn refresh_connectors(&self, ids: &[String]) {
+        for id in ids {
+            if let Err(error) = self.inner.write_mcp(id).await {
+                tracing::warn!(agent = %id, %error, "could not write the agent's connectors");
                 continue;
-            };
-            // Flag first, then look: a start under way that publishes its process meanwhile
-            // takes the flag and reloads, so exactly one side sends the reload.
-            handle.reload_skills.store(true, Ordering::SeqCst);
-            let process = lock(&handle.process).clone();
-            if let Some(pi) = process
-                && handle.reload_skills.swap(false, Ordering::SeqCst)
-            {
-                reload_skills(&pi, id).await;
             }
+            self.reload_later(id).await;
+        }
+    }
+
+    /// Has the agent's pi reload its resources: at once when idle, else once its current work
+    /// settles (see [`skills::RELOAD_COMMAND`]).
+    async fn reload_later(&self, id: &str) {
+        let Some(handle) = lock(&self.inner.handles).get(id).cloned() else {
+            // Never started: its next launch writes the files.
+            return;
+        };
+        // Flag first, then look: a start under way that publishes its process meanwhile takes
+        // the flag and reloads, so exactly one side sends the reload.
+        handle.reload.store(true, Ordering::SeqCst);
+        let process = lock(&handle.process).clone();
+        if let Some(pi) = process
+            && handle.reload.swap(false, Ordering::SeqCst)
+        {
+            reload(&pi, id).await;
         }
     }
 
@@ -690,7 +815,7 @@ impl Supervisor {
                         events: broadcast::channel(EVENT_BUFFER).0,
                         status: Mutex::default(),
                         process: Mutex::default(),
-                        reload_skills: AtomicBool::new(false),
+                        reload: AtomicBool::new(false),
                         questions: Mutex::default(),
                         questions_closed: AtomicBool::new(false),
                         run: tokio::sync::Mutex::default(),
@@ -718,7 +843,7 @@ async fn supervise(
             status.busy = false;
         });
         // This launch writes the current skills; only changes from here on need a reload.
-        handle.reload_skills.store(false, Ordering::SeqCst);
+        handle.reload.store(false, Ordering::SeqCst);
         let launched = tokio::select! {
             launched = inner.launch(&id) => launched,
             _ = &mut stop => {
@@ -758,8 +883,8 @@ async fn supervise(
                     continue;
                 }
                 *lock(&handle.process) = Some(Arc::clone(&pi));
-                if handle.reload_skills.swap(false, Ordering::SeqCst) {
-                    reload_skills(&pi, &id).await;
+                if handle.reload.swap(false, Ordering::SeqCst) {
+                    reload(&pi, &id).await;
                 }
                 // Show watchers the conversation the fresh process resumed. Before the status
                 // says running, so a client that waits for that and then connects gets one
@@ -819,21 +944,46 @@ fn launch_error(error: ApiError) -> String {
     }
 }
 
-/// Answers a question from [`Supervisor::ask_person`]: only one of its options counts.
-fn answer_own(handle: &Handle, request_id: &str, answer: InputAnswer) -> Result<(), AnswerError> {
-    let options = lock(&handle.status)
+/// Answers a question from [`Supervisor::ask`]: only one of its options counts, and only its
+/// fields go with the first one.
+fn answer_own(
+    handle: &Handle,
+    request_id: &str,
+    answer: InputAnswer,
+    mut fields: BTreeMap<String, String>,
+) -> Result<(), AnswerError> {
+    let (options, names) = lock(&handle.status)
         .pending_input
         .iter()
         .find(|request| request.id == request_id)
-        .map_or_default(|request| request.options.clone());
+        .map_or_default(|request| {
+            let names: Vec<String> = request.fields.iter().map(|f| f.name.clone()).collect();
+            (request.options.clone(), names)
+        });
+    if fields.keys().any(|name| !names.contains(name)) {
+        return Err(AnswerError::Mismatch);
+    }
     let choice = match answer {
         InputAnswer::Value(value) if options.contains(&value) => Some(value),
         InputAnswer::Cancelled => None,
         InputAnswer::Value(_) | InputAnswer::Confirmed(_) => return Err(AnswerError::Mismatch),
     };
+    if choice.as_ref() != options.first() {
+        fields.clear();
+    }
+    resolve_own(
+        handle,
+        request_id,
+        choice.map(|choice| Answer { choice, fields }),
+    );
+    Ok(())
+}
+
+/// Ends one of Tuttofare's own questions, handing `answer` to whoever asked (none: dismissed).
+fn resolve_own(handle: &Handle, request_id: &str, answer: Option<Answer>) {
     let asker = lock(&handle.questions).remove(request_id);
-    if let (Some(asker), Some(choice)) = (asker, choice)
-        && asker.send(choice).is_err()
+    if let (Some(asker), Some(answer)) = (asker, answer)
+        && asker.send(answer).is_err()
     {
         tracing::debug!(request = %request_id, "nobody waits for this answer any more");
     }
@@ -846,14 +996,13 @@ fn answer_own(handle: &Handle, request_id: &str, answer: InputAnswer) -> Result<
         chat.resolved(request_id);
         Vec::new()
     });
-    Ok(())
 }
 
-/// Has pi read its skill files again (see [`skills::RELOAD_COMMAND`]).
-async fn reload_skills(pi: &PiProcess, id: &str) {
+/// Has pi read its skills and connectors again (see [`skills::RELOAD_COMMAND`]).
+async fn reload(pi: &PiProcess, id: &str) {
     let reload = json!({"type": "prompt", "message": skills::RELOAD_COMMAND});
     if let Err(error) = pi.request(reload).await {
-        tracing::warn!(agent = %id, %error, "could not reload the agent's skills");
+        tracing::warn!(agent = %id, %error, "could not reload the agent's resources");
     }
 }
 
@@ -980,12 +1129,11 @@ impl Inner {
                 .await
                 .map_err(launch_error)?;
         env.extend(provider_env);
-        let (mcp_json, connector_env) = self
-            .connectors
-            .agent_config(id)
-            .await
-            .map_err(|e| e.to_string())?;
-        env.extend(connector_env);
+        // Always, so connectors added while it runs need no restart.
+        env.push((
+            crate::connectors::TOKEN_ENV_VAR.to_owned(),
+            self.connectors.issue_agent_token(id),
+        ));
         let place = subagents::place(&self.db, &agent)
             .await
             .map_err(|e| e.to_string())?;
@@ -1013,16 +1161,7 @@ impl Inner {
             }
             None => remove_stale(&models_file).await,
         }
-        // Tuttofare owns this file too: the agent's connectors, reached through Tuttofare.
-        let mcp_file = pi_dir.join("mcp.json");
-        match mcp_json {
-            Some(mcp) => {
-                let text = serde_json::to_vec_pretty(&mcp)
-                    .map_err(|error| format!("could not encode mcp.json: {error}"))?;
-                tokio::fs::write(&mcp_file, text).await.map_err(io)?;
-            }
-            None => remove_stale(&mcp_file).await,
-        }
+        self.write_mcp(id).await?;
 
         let system = self.system_prompt(&agent).await?;
         let mut args = vec![
@@ -1103,9 +1242,35 @@ impl Inner {
         Ok(())
     }
 
+    /// Writes the agent's connectors to `~/.pi/agent/mcp.json`, which Tuttofare owns: each one
+    /// reached through Tuttofare.
+    async fn write_mcp(&self, id: &str) -> Result<(), String> {
+        let _writing = self.files.lock().await;
+        let mcp = self
+            .connectors
+            .mcp_config(id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let file = self.agents_dir.join(id).join("home/.pi/agent/mcp.json");
+        let Some(mcp) = mcp else {
+            remove_stale(&file).await;
+            return Ok(());
+        };
+        let text = serde_json::to_vec_pretty(&mcp)
+            .map_err(|error| format!("could not encode mcp.json: {error}"))?;
+        // A temporary file renamed into place, so pi never reads half of it.
+        let partial = file.with_extension("json.partial");
+        let io = |error: std::io::Error| format!("could not write {}: {error}", file.display());
+        if let Some(dir) = file.parent() {
+            tokio::fs::create_dir_all(dir).await.map_err(io)?;
+        }
+        tokio::fs::write(&partial, text).await.map_err(io)?;
+        tokio::fs::rename(&partial, &file).await.map_err(io)
+    }
+
     /// Writes the agent's skills to `~/.pi/agent/skills`, which Tuttofare owns.
     async fn write_skills(&self, id: &str) -> Result<(), String> {
-        let _writing = self.skill_files.lock().await;
+        let _writing = self.files.lock().await;
         let list = skills::for_agent(&self.db, id)
             .await
             .map_err(|e| e.to_string())?;

@@ -114,7 +114,8 @@ export const wakeComputer = <ThrowOnError extends boolean = false>(options: Opti
 export const getAgentConnectors = <ThrowOnError extends boolean = false>(options: Options<GetAgentConnectorsData, ThrowOnError>): RequestResult<GetAgentConnectorsResponses, GetAgentConnectorsErrors, ThrowOnError> => (options.client ?? client).get<GetAgentConnectorsResponses, GetAgentConnectorsErrors, ThrowOnError>({ url: '/api/v1/agents/{id}/connectors', ...options });
 
 /**
- * Chooses the connectors an agent uses. A running agent restarts when they change.
+ * Chooses the connectors an agent uses. A running agent picks up the change once its current
+ * work settles.
  */
 export const setAgentConnectors = <ThrowOnError extends boolean = false>(options: Options<SetAgentConnectorsData, ThrowOnError>): RequestResult<SetAgentConnectorsResponses, SetAgentConnectorsErrors, ThrowOnError> => (options.client ?? client).put<SetAgentConnectorsResponses, SetAgentConnectorsErrors, ThrowOnError>({
     url: '/api/v1/agents/{id}/connectors',
@@ -305,12 +306,12 @@ export const connectorOAuthCallback = <ThrowOnError extends boolean = false>(opt
 export const connectorOAuthClient = <ThrowOnError extends boolean = false>(options?: Options<ConnectorOAuthClientData, ThrowOnError>): RequestResult<ConnectorOAuthClientResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ConnectorOAuthClientResponses, unknown, ThrowOnError>({ url: '/api/v1/connectors/oauth/client.json', ...options });
 
 /**
- * Deletes a connector. Running agents that used it restart without it.
+ * Deletes a connector. Running agents that used it drop it once their current work settles.
  */
 export const deleteConnector = <ThrowOnError extends boolean = false>(options: Options<DeleteConnectorData, ThrowOnError>): RequestResult<DeleteConnectorResponses, DeleteConnectorErrors, ThrowOnError> => (options.client ?? client).delete<DeleteConnectorResponses, DeleteConnectorErrors, ThrowOnError>({ url: '/api/v1/connectors/{id}', ...options });
 
 /**
- * Changes a connector. Running agents that use it restart to pick up the change.
+ * Changes a connector. Running agents that use it reconnect once their current work settles.
  */
 export const updateConnector = <ThrowOnError extends boolean = false>(options: Options<UpdateConnectorData, ThrowOnError>): RequestResult<UpdateConnectorResponses, UpdateConnectorErrors, ThrowOnError> => (options.client ?? client).patch<UpdateConnectorResponses, UpdateConnectorErrors, ThrowOnError>({
     url: '/api/v1/connectors/{id}',

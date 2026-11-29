@@ -129,6 +129,9 @@ pub(super) enum MessageDisposition {
 pub(super) struct AnswerInputRequest {
     pub value: Option<String>,
     pub confirmed: Option<bool>,
+    /// The question's `fields` filled in, by name. They go with its first option.
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, String>,
     /// The AG-UI run id the client resumes as; the agent's continued work streams under it.
     pub run_id: Option<String>,
 }
@@ -647,7 +650,7 @@ async fn answer_input(
     Path((id, request_id)): Path<(String, String)>,
     Json(body): Json<AnswerInputRequest>,
 ) -> ApiResult<StatusCode> {
-    super::get_for(&state.db, &current, &id).await?;
+    let agent = super::get_for(&state.db, &current, &id).await?;
     let answer = match (body.value, body.confirmed) {
         (Some(_), Some(_)) => {
             return Err(ApiError::BadRequest(
@@ -659,11 +662,23 @@ async fn answer_input(
         (None, Some(confirmed)) => InputAnswer::Confirmed(confirmed),
         (None, None) => InputAnswer::Cancelled,
     };
+    // Anyone may dismiss it; only owners may answer it.
+    if answer != InputAnswer::Cancelled && state.agents.owners_only(&id, &request_id) {
+        crate::spaces::require_owner(&state.db, &current, &agent.space_id)
+            .await
+            .map_err(|error| match error {
+                ApiError::Forbidden => ApiError::Refused(
+                    "owners_only",
+                    "Only an owner of this space can answer this.".into(),
+                ),
+                other => other,
+            })?;
+    }
     let run_id = client_id(body.run_id, "run_id")?;
     if let Some(run_id) = &run_id {
         state.agents.expect_run(&id, run_id, None);
     }
-    let answered = state.agents.answer(&id, &request_id, answer);
+    let answered = state.agents.answer(&id, &request_id, answer, body.fields);
     if let (Some(run_id), Err(_)) = (&run_id, &answered) {
         state.agents.release_run(&id, run_id, None);
     }

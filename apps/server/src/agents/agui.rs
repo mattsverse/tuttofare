@@ -489,6 +489,9 @@ mod tests {
             placeholder: None,
             prefill: None,
             expires_at: None,
+            fields: Vec::new(),
+            owners_only: false,
+            sign_in_connector_id: None,
         }
     }
 

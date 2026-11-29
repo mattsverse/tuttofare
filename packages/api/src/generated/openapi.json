@@ -700,7 +700,7 @@
         "tags": [
           "connectors"
         ],
-        "summary": "Chooses the connectors an agent uses. A running agent restarts when they change.",
+        "summary": "Chooses the connectors an agent uses. A running agent picks up the change once its current\nwork settles.",
         "operationId": "setAgentConnectors",
         "parameters": [
           {
@@ -1778,7 +1778,7 @@
         "tags": [
           "connectors"
         ],
-        "summary": "Deletes a connector. Running agents that used it restart without it.",
+        "summary": "Deletes a connector. Running agents that used it drop it once their current work settles.",
         "operationId": "deleteConnector",
         "parameters": [
           {
@@ -1817,7 +1817,7 @@
         "tags": [
           "connectors"
         ],
-        "summary": "Changes a connector. Running agents that use it restart to pick up the change.",
+        "summary": "Changes a connector. Running agents that use it reconnect once their current work settles.",
         "operationId": "updateConnector",
         "parameters": [
           {
@@ -4792,6 +4792,16 @@
               "null"
             ]
           },
+          "fields": {
+            "type": "object",
+            "description": "The question's `fields` filled in, by name. They go with its first option.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "run_id": {
             "type": [
               "string",
@@ -5743,6 +5753,59 @@
           }
         }
       },
+      "InputField": {
+        "type": "object",
+        "description": "A value a person fills in with their answer, such as an API key for a connector an agent\nadds. The agent never sees secret ones.",
+        "required": [
+          "name",
+          "label",
+          "secret",
+          "required",
+          "options"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "The key it goes under in `fields`."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When set, the value must be one of these."
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "secret": {
+            "type": "boolean",
+            "description": "Typed hidden, such as a password or an API key."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it starts as."
+          }
+        }
+      },
       "InputFormat": {
         "type": "string",
         "description": "What an input holds.",
@@ -5768,7 +5831,9 @@
           "id",
           "kind",
           "title",
-          "options"
+          "options",
+          "fields",
+          "owners_only"
         ],
         "properties": {
           "expires_at": {
@@ -5778,6 +5843,13 @@
             ],
             "format": "int64",
             "description": "When pi gives up and answers by itself, in epoch milliseconds."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputField"
+            },
+            "description": "Values to fill in and send as `fields` with the first option (Tuttofare's own questions\nonly). The other options ignore them."
           },
           "id": {
             "type": "string"
@@ -5797,6 +5869,10 @@
               "type": "string"
             }
           },
+          "owners_only": {
+            "type": "boolean",
+            "description": "Only an owner of the agent's space may pick an option; others may only dismiss it."
+          },
           "placeholder": {
             "type": [
               "string",
@@ -5808,6 +5884,13 @@
               "string",
               "null"
             ]
+          },
+          "sign_in_connector_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A connector to sign in to. The question answers itself once someone has signed in."
           },
           "title": {
             "type": "string"
