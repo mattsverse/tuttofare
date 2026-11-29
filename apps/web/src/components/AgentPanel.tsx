@@ -7,6 +7,7 @@ import { AgentComputer } from '@/components/AgentComputer'
 import { AgentConnectors } from '@/components/AgentConnectors'
 import { AgentSkills } from '@/components/AgentSkills'
 import { AgentFields } from '@/components/AgentFields'
+import { AgentModel } from '@/components/AgentModel'
 import { readAgentFields } from '@/lib/agent-fields'
 import { AgentStatusBadge } from '@/components/AgentStatusBadge'
 import { Triggers } from '@/components/Triggers'
@@ -66,12 +67,15 @@ function PanelBody({
           <AgentAvatar avatar={agent.avatar} className="size-20" />
           <Title className="text-xl font-semibold">{agent.name}</Title>
           {agent.description && <p className="text-sm text-muted-foreground">{agent.description}</p>}
-          <p className="text-xs text-muted-foreground">{agent.model}</p>
           <div className="mt-1 flex items-center gap-3">
             <AgentStatusBadge status={agent.status} />
             {power}
           </div>
         </div>
+
+        <section className="mt-8">
+          <AgentModel agent={agent} onSaved={onSaved} />
+        </section>
 
         {agent.subtask ? (
           <p className="mt-8 text-sm text-muted-foreground">
@@ -125,12 +129,13 @@ function SettingsForm({ agent, onSaved, onDelete }: { agent: Agent; onSaved: (ag
       className="mt-4 grid gap-4"
       onSubmit={(event) => {
         event.preventDefault()
-        update.mutate({ path: { id: agent.id }, body: readAgentFields(event.currentTarget) })
+        // The model has its own picker above, which saves on its own: `null` keeps it.
+        update.mutate({ path: { id: agent.id }, body: { ...readAgentFields(event.currentTarget), model: null } })
       }}
     >
-      <AgentFields defaults={agent} subagent={agent.subtask != null} />
+      <AgentFields defaults={agent} subagent={agent.subtask != null} withModel={false} />
       <p className="text-xs text-muted-foreground">
-        Changing the model or instructions, or turning sub-agents on or off, restarts a running agent. The conversation is kept. The agent can change
+        Changing the instructions, or turning sub-agents on or off, restarts a running agent. The conversation is kept. The agent can change
         its own description and avatar.
       </p>
       {update.isError && (
