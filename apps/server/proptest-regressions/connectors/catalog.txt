@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc be8ddf34c99be9ec247ac873c9b6851a05be095fe4686b3ea603ea6349132dbd # shrinks to tenant = "", org = ""
+cc 79d0804cf06ab4360a75e23af342aec1154b5e7299125869f67bf9b258c272de # shrinks to tenant = ""
+cc 1e564ace3741f407fe8d458264e0f3cf010b8c2317d3eeb63e25e8e9f31b304e # shrinks to tenant = ".", org = ""
+cc 022347b2eed212d518810a0b81b6a16bb998cd652b21cf40e4731f39858d8798 # shrinks to template = "}}{{a}}"
+cc 57559505d5ea808d27f0e9c660227cdda45711f3369d80563234ddb4742f6a9d # shrinks to template = "}}{{a}}"
