@@ -81,4 +81,13 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bun install --frozen-lockfile
+      # This binary is never shipped: publish.yml builds the image from the Dockerfile. Pull requests build
+      # it unoptimized, which still compiles release-only code (`cfg(not(debug_assertions))`, rust-embed
+      # embedding the built web app) without most of the codegen time. main builds the real profile, then
+      # the pull request one too, so the cache it saves holds both sets of dependencies.
+      - if: github.event_name != 'pull_request'
+        run: just build
       - run: just build
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: 0
+          CARGO_PROFILE_RELEASE_LTO: false
