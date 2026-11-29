@@ -1,0 +1,11 @@
+{
+  "$schema": "https://react.doctor/schema/config.json",
+  // Keep scans local: no score API, share links or Socket.dev lookups.
+  "noScore": true,
+  "share": false,
+  "supplyChain": { "enabled": false },
+  "ignore": {
+    "files": ["src/routeTree.gen.ts", "dist/**", ".content-collections/**"]
+  },
+  "blocking": "warning"
+}

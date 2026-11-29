@@ -1,0 +1,34 @@
+#!/bin/sh
+# The computer's main process: a virtual display, the Xfce desktop on it, and a VNC server that only
+# listens inside the box. Tuttofare reaches it with `tuttofare-screen`. Restarts each part that
+# exits, so logging out of Xfce or a crash brings it back.
+export DISPLAY=:0
+
+# A stopped box keeps /tmp, so a lock from before sleep would stop the display from starting.
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+# Nor may the screen helper's daemon from before sleep be taken for a live one.
+rm -f /tmp/tuttofare-drive.pid /tmp/tuttofare-drive.sock
+# A Teach recording cut off by the stop (frames not yet masked among them) is thrown away: nothing
+# can stop it now, and its session ended with the stop.
+rm -rf /tmp/tuttofare-teach /tmp/tuttofare-teach.lock /dev/shm/tuttofare-teach-frames
+
+forever() {
+  while :; do
+    "$@"
+    sleep 1
+  done
+}
+
+forever Xvfb :0 -screen 0 "${SCREEN_SIZE:-1280x800x24}" -nolisten tcp >/tmp/xvfb.log 2>&1 &
+i=0
+while [ ! -e /tmp/.X11-unix/X0 ] && [ "$i" -lt 100 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+xset s off -dpms >/dev/null 2>&1 || true
+
+forever dbus-launch --exit-with-session startxfce4 >/tmp/xfce.log 2>&1 &
+forever x11vnc -display :0 -localhost -rfbport 5900 -forever -shared -nopw -noxdamage -quiet \
+  >/tmp/x11vnc.log 2>&1 &
+
+exec sleep infinity

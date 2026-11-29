@@ -1,0 +1,12 @@
+{
+  "$schema": "https://react.doctor/schema/config.json",
+  // Keep scans local: no score API, share links or Socket.dev lookups.
+  "noScore": true,
+  "share": false,
+  "supplyChain": { "enabled": false },
+  "ignore": {
+    // shadcn/ui primitives are vendored; oxlint skips them too.
+    "files": ["src/components/ui/**", "dist/**"]
+  },
+  "blocking": "warning"
+}

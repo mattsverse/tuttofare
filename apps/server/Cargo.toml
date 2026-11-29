@@ -1,0 +1,53 @@
+[package]
+name = "tuttofare-server"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tuttofare"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ag-ui = { version = "1.0.0", default-features = false }
+argon2 = "0.6.0"
+axum = { version = "0.8", features = ["macros", "ws"] }
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+flate2 = "1.1.11"
+futures-util = { version = "0.3.34", features = ["sink"] }
+getrandom = "0.4.3"
+jiff = "1.0.3"
+jiff-cron = "0.3.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls-no-provider", "stream"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+sha2 = "0.11.1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "derive", "macros", "any", "sqlite", "postgres", "migrate", "tls-rustls-ring-webpki"] }
+subtle = "2.6.1"
+tar = "0.4.46"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "process", "io-util", "sync", "fs"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+tower-http = { version = "0.7.1", features = ["trace"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+utoipa = "6"
+utoipa-axum = "0.3"
+uuid = { version = "1.29.3", features = ["v7"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints]
+workspace = true
