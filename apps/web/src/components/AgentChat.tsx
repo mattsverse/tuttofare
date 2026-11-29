@@ -39,6 +39,7 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { markSeen } from '@/lib/agent-activity'
+import { parsedMarkdown, warmMarkdown } from '@/lib/markdown'
 import { useCurrentUser } from '@/lib/session'
 import { agentConnection } from '@/lib/agent-connection'
 import { type InputPayload, inputRequestOf } from '@/lib/agui'
@@ -106,13 +107,19 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
   const items = useMemo(() => groupRuns(chat.messages, liveTriggers), [chat.messages, liveTriggers])
   // A run shows its own progress, so it replaces the "Working…" line.
   const runWorking = working && items.at(-1)?.kind === 'run'
+  const holding = useHoldUnparsedHistory(agent.id, chat.messages, agent.status.busy)
+  const empty = chat.messages.length === 0 && questions.length === 0 && agent.status.skill_drafts.length === 0 && !working
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* The scroller mounts with the first message, not around this placeholder: it counts its
           children, and a placeholder swapped for the whole history reads as new messages arriving,
-          which pins the view to the first user message instead of the end. */}
-      {chat.messages.length === 0 && questions.length === 0 && agent.status.skill_drafts.length === 0 && !working ? (
+          which pins the view to the first user message instead of the end. It also waits for the
+          history's Markdown: unparsed, each message lays out as raw text and then jumps to its
+          rendered height after the view was scrolled to the end. */}
+      {holding ? (
+        <div className="min-h-0 flex-1" />
+      ) : empty ? (
         <div className="m-auto grid max-w-md justify-items-center gap-2 p-4 text-center">
           <AgentAvatar avatar={agent.avatar} className="size-16" />
           <p className="font-medium">{agent.name}</p>
@@ -182,6 +189,50 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
       />
     </div>
   )
+}
+
+/**
+ * Whether to hold back the thread's first history to arrive while its Markdown parses. It latches:
+ * messages that arrive later render as they come.
+ */
+function useHoldUnparsedHistory(threadId: string, messages: readonly UIMessage[], busy: boolean): boolean {
+  // Per thread: the chat stays mounted when another agent is opened.
+  const [parsedFor, setParsedFor] = useState<string>()
+  const parsed = parsedFor === threadId
+  const pending = parsed || messages.length === 0 ? [] : markdownOf(messages, busy).filter((parse) => parse.status === 'pending')
+  const latch = !parsed && messages.length > 0
+  useEffect(() => {
+    let live = latch
+    if (live) {
+      void Promise.allSettled(pending).then(() => {
+        if (live) setParsedFor(threadId)
+      })
+    }
+    return () => {
+      live = false
+    }
+  })
+  return pending.length > 0
+}
+
+/**
+ * Starts parsing every Markdown text the history shows (cached, so the messages reuse it). While the
+ * agent is busy, the reply it is writing renders in streaming mode, a separate parse.
+ */
+function markdownOf(messages: readonly UIMessage[], busy: boolean) {
+  const texts = messages.flatMap((message) =>
+    message.parts.flatMap((part) => {
+      if (part.type !== 'text') return []
+      if (message.role === 'assistant') return [part.content]
+      const note = message.role === 'user' ? parseSubagentNote(part.content) : null
+      return note ? [note.body] : []
+    }),
+  )
+  const parses = warmMarkdown(texts)
+  const writing = busy ? messages.at(-1) : undefined
+  const part = writing?.role === 'assistant' ? writing.parts.at(-1) : undefined
+  if (part?.type === 'text' || part?.type === 'thinking') parses.push(parsedMarkdown(part.content, { streaming: true }))
+  return parses
 }
 
 function ChatMessage({ message, streaming }: { message: UIMessage; streaming: boolean }) {
