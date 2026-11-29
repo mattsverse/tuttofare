@@ -183,15 +183,23 @@ Agents pick a model as `provider/model` from `GET /api/v1/providers` (`apps/serv
   provider ids; OAuth-only and multi-variable providers are left out). Connecting one stores the key as the
   space's secret of that name, such as `ANTHROPIC_API_KEY` (with Infisical, the secret is added there). Models come from pi itself: one throwaway
   `pi --mode rpc` with placeholder keys answers `get_available_models` offline, cached per server run.
+  An owner can send one to another base URL (`PUT /api/v1/spaces/{space_id}/providers/{provider}`,
+  `{"base_url": …}`, `null` clears it; stored per pi provider id in `builtin_provider_settings`), such as a
+  proxy or gateway that speaks the provider's own API. It goes into `models.json` as
+  `{"providers": {"anthropic": {"baseUrl": …}}}`, which pi applies to its built-in provider, so its API,
+  models and capabilities (images included) stay; pi ignores variables like `ANTHROPIC_BASE_URL`.
+  Deleting the provider's key secret (disconnecting it) clears its base URLs.
 - **OpenAI-compatible endpoints** (`/api/v1/custom-providers`): name, id, base URL, optionally the name of
   the space's secret that holds the key (`api_key_secret`, so it comes from the space's secret source), and
   a model list (`probe` reads `GET {base_url}/models`). At launch every endpoint of the space is written
-  to the agent's `~/.pi/agent/models.json` (Tuttofare owns that file); keys go in as
+  to the agent's `~/.pi/agent/models.json` (Tuttofare owns that file, and writes it only when the space has
+  endpoints or base URLs); keys go in as
   `TUTTOFARE_PROVIDER_KEY_<ID>` variables, and keyless endpoints get the placeholder `not-needed`, since pi
   requires one. An agent on an endpoint whose key secret is missing does not start (backoff with the reason);
   other endpoints in its `models.json` get the placeholder.
 - Creating or switching an agent to a built-in provider without its key, or to an unknown provider, is
-  refused. Endpoints in use cannot be deleted; editing one restarts its running agents.
+  refused. Endpoints in use cannot be deleted; editing one, or changing a built-in provider's base URL,
+  restarts the running agents that use it.
 
 When bumping pi, `cargo test -p tuttofare-server -- --ignored real_pi` also checks the provider table.
 

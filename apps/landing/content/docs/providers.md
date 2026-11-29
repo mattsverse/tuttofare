@@ -1,6 +1,6 @@
 ---
 title: Models and providers
-description: "Connect built-in model providers with an API key, or add your own OpenAI-compatible endpoints."
+description: "Connect built-in model providers with an API key, optionally through a proxy, or add your own OpenAI-compatible endpoints."
 group: Use
 order: 2
 ---
@@ -17,6 +17,19 @@ one here stores the key as that secret; a space that reads its secrets from Infi
 the secret in Infisical.
 
 The model list comes from pi itself, so it matches what the agent runtime can actually call.
+
+### Base URL
+
+A built-in provider can send its requests to another address, such as a proxy or gateway in front of
+Anthropic. Set it when connecting the provider, or with **Base URL** on a connected one. It must be an
+`http` or `https` URL, such as `https://gateway.example.com`; leave it empty to use the provider's own API.
+
+The provider keeps its own API, models and capabilities, images included, so the address must speak that
+API (for Anthropic, `POST {base_url}/v1/messages`). Use an
+[OpenAI-compatible endpoint](#openai-compatible-endpoints) instead for servers that only speak the OpenAI
+API; their models count as text-only. The key is still the provider's secret, and the agents make these
+requests from the server, so the address can be on your private network. Changing the base URL restarts
+the running agents that use the provider, and disconnecting the provider clears it.
 
 ## OpenAI-compatible endpoints
 
