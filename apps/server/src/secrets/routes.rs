@@ -118,8 +118,8 @@ async fn put_secret(
     ))
 }
 
-/// Deletes a secret of the space. Owners only, and only for spaces that keep their secrets on
-/// this server.
+/// Deletes a secret of the space. Deleting a built-in provider's key disconnects it and clears
+/// its base URL. Owners only, and only for spaces that keep their secrets on this server.
 #[utoipa::path(
     delete,
     path = "/api/v1/spaces/{space_id}/secrets/{name}",
@@ -145,6 +145,8 @@ async fn delete_secret(
     crate::spaces::require_owner(&state.db, &current, &space_id).await?;
     super::validate_name(&name)?;
     if state.secrets.delete(&space_id, &name).await? {
+        // Disconnecting a built-in provider also drops its base URL.
+        crate::providers::forget_builtin(&state.db, &space_id, &name).await?;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound)

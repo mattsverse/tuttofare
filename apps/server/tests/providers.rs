@@ -99,6 +99,103 @@ async fn lists_builtin_providers_with_pi_models() {
 }
 
 #[tokio::test]
+async fn builtin_base_urls_reach_agents() {
+    let app = test_app().await;
+    let url = app.s("/providers/anthropic");
+    for (body, code) in [
+        (
+            json!({"base_url": "ftp://gateway.example.com"}),
+            "invalid_base_url",
+        ),
+        (
+            json!({"base_url": "gateway.example.com"}),
+            "invalid_base_url",
+        ),
+    ] {
+        let (status, problem) = app.call("PUT", &url, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+        assert_eq!(problem["code"], code);
+    }
+    let (status, _) = app
+        .call(
+            "PUT",
+            &app.s("/providers/ollama"),
+            Some(json!({"base_url": "http://x"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    app.put_secret("ANTHROPIC_API_KEY", "sk-ant").await;
+    let (status, agent) = app
+        .call(
+            "POST",
+            &app.s("/agents"),
+            Some(json!({"name": "Proxied", "model": "anthropic/claude-sonnet-5-5"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent_id = agent["id"].as_str().unwrap().to_owned();
+    app.wait_for(&agent_id, is_state("running")).await;
+    let models_file = app
+        .dir
+        .path()
+        .join("agents")
+        .join(&agent_id)
+        .join("home/.pi/agent/models.json");
+    assert!(!models_file.exists());
+
+    // Setting it restarts the agent with the override, and only the URL: pi keeps the rest.
+    let (status, saved) = app
+        .call(
+            "PUT",
+            &url,
+            Some(json!({"base_url": "https://gateway.example.com/"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({"provider": "anthropic", "base_url": "https://gateway.example.com"})
+    );
+    let text = read_when(&app, models_file.clone(), "gateway.example.com").await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"providers": {"anthropic": {"baseUrl": "https://gateway.example.com"}}})
+    );
+    let (_, list) = app.call("GET", &app.s("/providers"), None).await;
+    assert_eq!(
+        provider(&list, "anthropic")["base_url"],
+        "https://gateway.example.com"
+    );
+    assert!(provider(&list, "openai")["base_url"].is_null());
+
+    // Disconnecting the provider forgets it too.
+    let (status, _) = app
+        .call("DELETE", &app.s("/secrets/ANTHROPIC_API_KEY"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = app.call("GET", &app.s("/providers"), None).await;
+    assert!(provider(&list, "anthropic")["base_url"].is_null(), "{list}");
+    app.put_secret("ANTHROPIC_API_KEY", "sk-ant").await;
+    app.call(
+        "PUT",
+        &url,
+        Some(json!({"base_url": "https://gateway.example.com"})),
+    )
+    .await;
+
+    // Clearing it goes back to pi's own API.
+    let (status, saved) = app.call("PUT", &url, Some(json!({"base_url": null}))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert!(saved["base_url"].is_null());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while models_file.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "models.json stayed");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
 async fn custom_endpoints_reach_agents() {
     let app = test_app().await;
     let base_url = models_endpoint().await;

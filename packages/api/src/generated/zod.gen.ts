@@ -54,6 +54,11 @@ export const zAvatar = z.object({
     style: zAvatarStyle
 });
 
+export const zBuiltinProviderSettings = z.object({
+    base_url: z.nullish(z.string()),
+    provider: z.string()
+});
+
 /**
  * How many sub-agents were cleared.
  */
@@ -329,6 +334,7 @@ export const zProviderKind = z.enum(['builtin', 'custom']);
  * One choice for an agent's provider.
  */
 export const zProviderOption = z.object({
+    base_url: z.nullish(z.string()),
     connected: z.boolean(),
     custom_provider_id: z.nullish(z.string()),
     env_var: z.nullish(z.string()),
@@ -686,6 +692,13 @@ export const zUpdateAgentRequest = z.object({
     max_subagents: z.nullish(z.int()),
     model: z.nullish(z.string()),
     name: z.nullish(z.string())
+});
+
+/**
+ * A built-in provider's settings in the space.
+ */
+export const zUpdateBuiltinProviderRequest = z.object({
+    base_url: z.nullish(z.string())
 });
 
 export const zUpdateComputerRequest = z.object({
@@ -1301,6 +1314,15 @@ export const zListProvidersPath = z.object({
 });
 
 export const zListProvidersResponse = zProvidersResponse;
+
+export const zUpdateBuiltinProviderBody = zUpdateBuiltinProviderRequest;
+
+export const zUpdateBuiltinProviderPath = z.object({
+    space_id: z.string(),
+    provider: z.string()
+});
+
+export const zUpdateBuiltinProviderResponse = zBuiltinProviderSettings;
 
 export const zDeleteSecretSourcePath = z.object({
     space_id: z.string()

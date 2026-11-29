@@ -10,7 +10,7 @@ import {
   probeModelsMutation,
   problemMessage,
   putSecret,
-  putSecretMutation,
+  updateBuiltinProvider,
   updateCustomProvider,
 } from '@tuttofare/api'
 import { useMutation, useQuery } from '@tanstack/react-query'
@@ -54,11 +54,19 @@ export function ProvidersPage() {
   )
 }
 
+/** One pi provider of a group: the `provider` in `provider/model`. */
+interface GroupMember {
+  id: string
+  name: string
+  baseUrl: string | null
+}
+
 interface ProviderGroup {
   envVar: string
   name: string
   connected: boolean
   models: number
+  members: GroupMember[]
 }
 
 /** pi's API-key providers, one group per key: one key can serve several pi providers. */
@@ -66,14 +74,18 @@ function groupBuiltins(providers: ProviderOption[]): ProviderGroup[] {
   const groups = new Map<string, ProviderGroup>()
   for (const provider of providers) {
     if (provider.kind !== 'builtin' || !provider.env_var) continue
+    const member = { id: provider.id, name: provider.name, baseUrl: provider.base_url ?? null }
     const group = groups.get(provider.env_var)
-    if (group) group.models += provider.models.length
-    else {
+    if (group) {
+      group.models += provider.models.length
+      group.members.push(member)
+    } else {
       groups.set(provider.env_var, {
         envVar: provider.env_var,
         name: provider.group,
         connected: provider.connected,
         models: provider.models.length,
+        members: [member],
       })
     }
   }
@@ -94,7 +106,9 @@ function BuiltinProviders() {
         <CardDescription>
           {external
             ? 'A provider is connected when the space’s Infisical project has its key, under the variable shown. Add or change keys in Infisical; running agents pick up a new key when they restart.'
-            : 'Connect a provider with its API key to use its models in the space’s agents. Keys are stored encrypted as the space’s secrets, and running agents pick up a new key when they restart.'}
+            : 'Connect a provider with its API key to use its models in the space’s agents. Keys are stored encrypted as the space’s secrets, and running agents pick up a new key when they restart.'}{' '}
+          A base URL sends a provider’s requests to a proxy or gateway that speaks its API, keeping its models and
+          capabilities.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
@@ -121,6 +135,8 @@ function BuiltinProviders() {
 function ConnectedProvider({ group, external }: { group: ProviderGroup; external: boolean }) {
   const path = useSpacePath()
   const owner = useIsSpaceOwner()
+  const [editing, setEditing] = useState(false)
+  const overrides = group.members.filter((member) => member.baseUrl)
   const disconnect = useMutation({
     ...deleteSecretMutation(),
     onSuccess: () => refresh(),
@@ -133,13 +149,24 @@ function ConnectedProvider({ group, external }: { group: ProviderGroup; external
         <p className="text-muted-foreground">
           <code>{group.envVar}</code> · {group.models} models
         </p>
+        {overrides.map((member) => (
+          <p key={member.id} className="truncate text-muted-foreground">
+            {group.members.length > 1 ? `${member.id} via ` : 'Via '}
+            <code>{member.baseUrl}</code>
+          </p>
+        ))}
       </div>
+      {owner && !editing && (
+        <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
+          Base URL
+        </Button>
+      )}
       {owner && !external && (
         <Button
           variant="outline"
           size="sm"
           onClick={() => {
-            if (confirm(`Disconnect ${group.name}? Agents using it will fail until it is connected again.`)) {
+            if (confirm(`Disconnect ${group.name}? Agents using it will fail until it is connected again${overrides.length > 0 ? ', and its base URL is cleared' : ''}.`)) {
               disconnect.mutate({ path: { ...path.path, name: group.envVar } })
             }
           }}
@@ -147,7 +174,65 @@ function ConnectedProvider({ group, external }: { group: ProviderGroup; external
           Disconnect
         </Button>
       )}
+      {editing && <BaseUrlForm group={group} onDone={() => setEditing(false)} />}
     </div>
+  )
+}
+
+/** A field per pi provider of the group: empty sends its requests to its own API. */
+function BaseUrlForm({ group, onDone }: { group: ProviderGroup; onDone: () => void }) {
+  const path = useSpacePath()
+  const save = useMutation({
+    mutationFn: (urls: [string, string][]) =>
+      Promise.all(
+        urls.map(([provider, url]) =>
+          updateBuiltinProvider({ path: { ...path.path, provider }, body: { base_url: url || null }, throwOnError: true }),
+        ),
+      ),
+    onSuccess: () => {
+      toast.success(`Saved ${group.name}`)
+      onDone()
+    },
+    onSettled: () => refresh(),
+  })
+  return (
+    <form
+      className="grid w-full gap-3 border-t pt-3"
+      onSubmit={(event) => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        save.mutate(group.members.map((member) => [member.id, formText(data, member.id).trim()]))
+      }}
+    >
+      {group.members.map((member) => (
+        <Field
+          key={member.id}
+          label={group.members.length > 1 ? `Base URL for ${member.id}` : 'Base URL'}
+          name={member.id}
+          type="url"
+          defaultValue={member.baseUrl ?? ''}
+          placeholder="Empty for the provider’s own API"
+          spellCheck={false}
+        />
+      ))}
+      {save.isError && (
+        <p role="alert" className="text-sm text-destructive">
+          {problemMessage(save.error)}
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        A proxy or gateway that speaks the provider’s own API, such as https://gateway.example.com. Running agents
+        that use it restart when you save.
+      </p>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={save.isPending}>
+          Save
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   )
 }
 
@@ -175,12 +260,24 @@ function ConnectForm({ groups }: { groups: ProviderGroup[] }) {
   const [envVar, setEnvVar] = useState<string>()
   const selectId = useId()
   const selected = groups.find((group) => group.envVar === envVar) ?? groups[0]
+  // A group with several pi providers sets each one's URL once connected.
+  const single = selected.members.length === 1 ? selected.members[0] : undefined
   const connect = useMutation({
-    ...putSecretMutation(),
+    mutationFn: async ({ key, baseUrl }: { key: string; baseUrl: string }) => {
+      // The URL first: a refused one leaves the provider unconnected rather than half set up.
+      if (single && baseUrl) {
+        await updateBuiltinProvider({
+          path: { ...path.path, provider: single.id },
+          body: { base_url: baseUrl },
+          throwOnError: true,
+        })
+      }
+      await putSecret({ path: { ...path.path, name: selected.envVar }, body: { value: key }, throwOnError: true })
+    },
     onSuccess: () => {
       toast.success(`Connected ${selected.name}`)
-      return refresh()
     },
+    onSettled: () => refresh(),
   })
 
   return (
@@ -189,9 +286,9 @@ function ConnectForm({ groups }: { groups: ProviderGroup[] }) {
       onSubmit={(event) => {
         event.preventDefault()
         const form = event.currentTarget
-        const key = formText(new FormData(form), 'key')
+        const data = new FormData(form)
         connect.mutate(
-          { path: { ...path.path, name: selected.envVar }, body: { value: key } },
+          { key: formText(data, 'key'), baseUrl: formText(data, 'base_url').trim() },
           { onSuccess: () => form.reset() },
         )
       }}
@@ -217,6 +314,17 @@ function ConnectForm({ groups }: { groups: ProviderGroup[] }) {
       <Button type="submit" disabled={connect.isPending}>
         Connect
       </Button>
+      {single && (
+        <div className="sm:col-span-3">
+          <Field
+            label="Base URL (optional)"
+            name="base_url"
+            type="url"
+            placeholder="Empty for the provider’s own API, or a proxy that speaks it"
+            spellCheck={false}
+          />
+        </div>
+      )}
       {connect.isError && (
         <p role="alert" className="text-sm text-destructive sm:col-span-3">
           {problemMessage(connect.error)}

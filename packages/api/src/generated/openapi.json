@@ -3874,6 +3874,83 @@
         }
       }
     },
+    "/api/v1/spaces/{space_id}/providers/{provider}": {
+      "put": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Changes how the space reaches a built-in provider: its base URL. Running agents that use it\nrestart to pick up the change. Owners only.",
+        "operationId": "updateBuiltinProvider",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "pi provider id, such as `anthropic`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBuiltinProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuiltinProviderSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such space, or not a built-in provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/spaces/{space_id}/secret-source": {
       "get": {
         "tags": [
@@ -4174,7 +4251,7 @@
         "tags": [
           "secrets"
         ],
-        "summary": "Deletes a secret of the space. Owners only, and only for spaces that keep their secrets on\nthis server.",
+        "summary": "Deletes a secret of the space. Deleting a built-in provider's key disconnects it and clears\nits base URL. Owners only, and only for spaces that keep their secrets on this server.",
         "operationId": "deleteSecret",
         "parameters": [
           {
@@ -4768,6 +4845,24 @@
           "glass",
           "shapes"
         ]
+      },
+      "BuiltinProviderSettings": {
+        "type": "object",
+        "required": [
+          "provider"
+        ],
+        "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": "string",
+            "description": "The pi provider id, such as `anthropic`."
+          }
+        }
       },
       "CatalogEntry": {
         "type": "object",
@@ -5942,6 +6037,13 @@
           "models"
         ],
         "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where agents send its requests. Built-in: the space's override, `None` for pi's own API.\nCustom: the endpoint's URL."
+          },
           "connected": {
             "type": "boolean",
             "description": "Whether agents can use it now: a built-in has its key, a custom one always."
@@ -6833,6 +6935,19 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateBuiltinProviderRequest": {
+        "type": "object",
+        "description": "A built-in provider's settings in the space.",
+        "properties": {
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to send the provider's requests instead of its own API, such as a proxy or gateway\nthat speaks the same API (`https://gateway.example.com`). `null` or empty uses pi's own."
           }
         }
       },

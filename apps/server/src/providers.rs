@@ -2,7 +2,10 @@
 //!
 //! - **Built-in providers** are pi's API-key providers (see [`crate::runtime::catalog`]). One is
 //!   connected when the space has a secret named after pi's variable, such as
-//!   `ANTHROPIC_API_KEY`, which every agent of the space receives.
+//!   `ANTHROPIC_API_KEY`, which every agent of the space receives. A space can send one to another
+//!   base URL, such as a proxy or gateway that speaks the provider's own API, so its models keep
+//!   their capabilities (images included). The override goes into `models.json` as
+//!   `{"providers": {"anthropic": {"baseUrl": …}}}`, which pi applies to its built-in provider.
 //! - **Custom providers** are OpenAI-compatible endpoints. At launch an agent's
 //!   `~/.pi/agent/models.json` is written with all of its space's endpoints. An endpoint's key is
 //!   one of the space's secrets, named on the endpoint, so it comes from wherever the space keeps
@@ -22,8 +25,9 @@ pub use routes::router;
 use crate::auth::CurrentUser;
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
-use crate::runtime::builtin_for;
+use crate::runtime::{BUILTIN_PROVIDERS, builtin_for};
 use crate::secrets::Secrets;
+use crate::time::now_millis;
 
 /// pi refuses a provider without a key; keyless local servers get this placeholder.
 const NO_KEY: &str = "not-needed";
@@ -110,17 +114,35 @@ pub(crate) fn validate_slug(slug: &str) -> ApiResult<String> {
     Ok(slug)
 }
 
-pub(crate) fn validate_base_url(url: &str) -> ApiResult<String> {
+/// An http(s) URL with a host, without trailing slashes.
+fn http_url(url: &str) -> Option<String> {
     let url = url.trim().trim_end_matches('/');
-    match reqwest::Url::parse(url) {
-        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some() => {
-            Ok(url.to_owned())
-        }
-        _ => Err(ApiError::BadRequest(
+    reqwest::Url::parse(url)
+        .ok()
+        .filter(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some())
+        .map(|_| url.to_owned())
+}
+
+pub(crate) fn validate_base_url(url: &str) -> ApiResult<String> {
+    http_url(url).ok_or_else(|| {
+        ApiError::BadRequest(
             "invalid_base_url",
             "Enter the API's base URL, such as http://localhost:11434/v1.".into(),
-        )),
+        )
+    })
+}
+
+/// A built-in provider's base URL; empty means pi's own.
+pub(crate) fn validate_builtin_base_url(url: &str) -> ApiResult<Option<String>> {
+    if url.trim().is_empty() {
+        return Ok(None);
     }
+    http_url(url).map(Some).ok_or_else(|| {
+        ApiError::BadRequest(
+            "invalid_base_url",
+            "Enter an http or https URL, such as https://gateway.example.com.".into(),
+        )
+    })
 }
 
 pub(crate) fn validate_models(models: &[String]) -> ApiResult<Vec<String>> {
@@ -295,6 +317,85 @@ async fn delete(db: &Db, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// The space's built-in provider base URLs, by pi provider id.
+async fn builtin_base_urls(db: &Db, space_id: &str) -> ApiResult<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT provider, base_url FROM builtin_provider_settings WHERE space_id = $1 \
+         ORDER BY provider",
+    )
+    .bind(space_id)
+    .fetch_all(db.pool())
+    .await?)
+}
+
+/// Sets or, with `None`, clears a built-in provider's base URL. Returns whether it changed.
+async fn set_builtin_base_url(
+    db: &Db,
+    space_id: &str,
+    provider: &str,
+    base_url: Option<&str>,
+) -> ApiResult<bool> {
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT base_url FROM builtin_provider_settings WHERE space_id = $1 AND provider = $2",
+    )
+    .bind(space_id)
+    .bind(provider)
+    .fetch_optional(db.pool())
+    .await?;
+    if current.as_deref() == base_url {
+        return Ok(false);
+    }
+    let now = now_millis();
+    match (current, base_url) {
+        (_, None) => {
+            sqlx::query(
+                "DELETE FROM builtin_provider_settings WHERE space_id = $1 AND provider = $2",
+            )
+            .bind(space_id)
+            .bind(provider)
+            .execute(db.pool())
+            .await?;
+        }
+        (None, Some(url)) => {
+            sqlx::query(
+                "INSERT INTO builtin_provider_settings (space_id, provider, base_url, created_at, \
+                 updated_at) VALUES ($1, $2, $3, $4, $4)",
+            )
+            .bind(space_id)
+            .bind(provider)
+            .bind(url)
+            .bind(now)
+            .execute(db.pool())
+            .await?;
+        }
+        (Some(_), Some(url)) => {
+            sqlx::query(
+                "UPDATE builtin_provider_settings SET base_url = $3, updated_at = $4 \
+                 WHERE space_id = $1 AND provider = $2",
+            )
+            .bind(space_id)
+            .bind(provider)
+            .bind(url)
+            .bind(now)
+            .execute(db.pool())
+            .await?;
+        }
+    }
+    Ok(true)
+}
+
+/// Forgets the base URLs of the built-in provider whose key is the secret `env_var`, once it is
+/// disconnected. Other secrets are left alone.
+pub(crate) async fn forget_builtin(db: &Db, space_id: &str, env_var: &str) -> ApiResult<()> {
+    let Some(builtin) = BUILTIN_PROVIDERS.iter().find(|b| b.env_var == env_var) else {
+        return Ok(());
+    };
+    for provider in builtin.pi_ids {
+        set_builtin_base_url(db, space_id, provider, None).await?;
+    }
+    Ok(())
+}
+
 /// Ids of the space's agents whose model uses `slug`.
 async fn agents_using(db: &Db, space_id: &str, slug: &str) -> ApiResult<Vec<String>> {
     Ok(crate::agents::list(db, space_id)
@@ -308,7 +409,7 @@ async fn agents_using(db: &Db, space_id: &str, slug: &str) -> ApiResult<Vec<Stri
 // --- Agents -----------------------------------------------------------------------------------
 
 /// The `models.json` and environment an agent of `space_id` running `model` needs for the space's
-/// custom providers. `None` when the space has none.
+/// custom providers and built-in provider base URLs. `None` when the space has neither.
 ///
 /// `secrets` is the agent's environment from the space's secrets, where endpoint keys are looked up.
 pub(crate) async fn agent_config(
@@ -318,11 +419,16 @@ pub(crate) async fn agent_config(
     secrets: &[(String, String)],
 ) -> ApiResult<(Option<Value>, Vec<(String, String)>)> {
     let rows = rows(db, space_id).await?;
-    if rows.is_empty() {
+    let base_urls = builtin_base_urls(db, space_id).await?;
+    if rows.is_empty() && base_urls.is_empty() {
         return Ok((None, Vec::new()));
     }
     let (agent_provider, agent_model) = model.split_once('/').unwrap_or((model, ""));
     let mut providers = serde_json::Map::new();
+    // Only the URL: pi keeps the built-in provider's API, models and key.
+    for (provider, base_url) in base_urls {
+        providers.insert(provider, json!({"baseUrl": base_url}));
+    }
     let mut env = Vec::new();
     for row in &rows {
         let env_var = key_env_var(&row.slug);
@@ -433,6 +539,12 @@ mod tests {
         );
         assert!(validate_base_url("file:///etc").is_err());
         assert!(validate_base_url("localhost:1234").is_err());
+        assert_eq!(validate_builtin_base_url("  ").unwrap(), None);
+        assert_eq!(
+            validate_builtin_base_url("https://gateway.example.com/").unwrap(),
+            Some("https://gateway.example.com".into())
+        );
+        assert!(validate_builtin_base_url("ftp://gateway.example.com").is_err());
         assert_eq!(
             validate_models(&["a".into(), " a ".into(), String::new(), "b".into()]).unwrap(),
             vec!["a", "b"]
