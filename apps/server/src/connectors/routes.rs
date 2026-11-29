@@ -10,10 +10,11 @@ use utoipa_axum::routes;
 
 use super::mcp::Tool;
 use super::{AuthKind, CatalogEntry, Connector, Credentials, Exposure, HeaderInput, Row, oauth};
-use crate::agents::DesiredState;
 use crate::app::AppState;
 use crate::auth::CurrentUser;
+use crate::db::Db;
 use crate::error::{ApiError, ApiResult, Problem};
+use crate::secrets::Cipher;
 use crate::time::now_millis;
 
 /// Where authorization servers send the browser back. Register this as the redirect URL.
@@ -156,13 +157,14 @@ async fn create_connector(
     Json(body): Json<CreateConnectorRequest>,
 ) -> ApiResult<(StatusCode, Json<Connector>)> {
     crate::spaces::require_owner(&state.db, &current, &space_id).await?;
-    let connector = insert(&state, space_id, body, None).await?;
+    let connector = insert(&state.db, &state.cipher, space_id, body, None).await?;
     Ok((StatusCode::CREATED, Json(connector)))
 }
 
 /// Makes a connector in `space_id`; `catalog` is the entry and version it comes from.
-async fn insert(
-    state: &AppState,
+pub(super) async fn insert(
+    db: &Db,
+    cipher: &Cipher,
     space_id: String,
     body: CreateConnectorRequest,
     catalog: Option<(String, i64)>,
@@ -209,9 +211,9 @@ async fn insert(
             scope: body.oauth_scope,
         },
     )?;
-    row.set_credentials(&state.cipher, &credentials);
-    super::save(&state.db, &row, true).await?;
-    Ok(row.view(&state.cipher))
+    row.set_credentials(cipher, &credentials);
+    super::save(db, &row, true).await?;
+    Ok(row.view(cipher))
 }
 
 /// The connector catalog: shared definitions of MCP servers to install with a few inputs.
@@ -270,10 +272,23 @@ async fn install_connector(
                 "The catalog has no such connector.".into(),
             )
         })?;
-    let rendered = entry.render(&body.inputs)?;
-    let request = CreateConnectorRequest {
-        name: body.name.unwrap_or_else(|| entry.view.name.clone()),
-        slug: Some(body.slug.unwrap_or_else(|| entry.view.id.clone())),
+    let request = from_catalog(entry, &body.inputs, body.name, body.slug)?;
+    let origin = (entry.view.id.clone(), i64::from(entry.view.version));
+    let connector = insert(&state.db, &state.cipher, space_id, request, Some(origin)).await?;
+    Ok((StatusCode::CREATED, Json(connector)))
+}
+
+/// The connector `entry` makes with `inputs`; `name` and `slug` default to the entry's.
+pub(super) fn from_catalog(
+    entry: &super::catalog::Entry,
+    inputs: &serde_json::Map<String, Value>,
+    name: Option<String>,
+    slug: Option<String>,
+) -> ApiResult<CreateConnectorRequest> {
+    let rendered = entry.render(inputs)?;
+    Ok(CreateConnectorRequest {
+        name: name.unwrap_or_else(|| entry.view.name.clone()),
+        slug: Some(slug.unwrap_or_else(|| entry.view.id.clone())),
         url: rendered.url,
         description: Some(entry.view.description.clone()),
         exposure: Some(rendered.exposure),
@@ -282,13 +297,10 @@ async fn install_connector(
         oauth_client_id: rendered.oauth_client_id,
         oauth_client_secret: None,
         oauth_scope: rendered.oauth_scope,
-    };
-    let origin = (entry.view.id.clone(), i64::from(entry.view.version));
-    let connector = insert(&state, space_id, request, Some(origin)).await?;
-    Ok((StatusCode::CREATED, Json(connector)))
+    })
 }
 
-/// Changes a connector. Running agents that use it restart to pick up the change.
+/// Changes a connector. Running agents that use it reconnect once their current work settles.
 #[utoipa::path(
     patch,
     path = "/api/v1/connectors/{id}",
@@ -344,11 +356,11 @@ async fn update_connector(
     row.set_credentials(&state.cipher, &credentials);
     row.updated_at = now_millis();
     super::save(&state.db, &row, false).await?;
-    restart_agents_using(&state, &row.id).await?;
+    refresh_agents_using(&state, &row.id).await?;
     Ok(Json(row.view(&state.cipher)))
 }
 
-/// Deletes a connector. Running agents that used it restart without it.
+/// Deletes a connector. Running agents that used it drop it once their current work settles.
 #[utoipa::path(
     delete,
     path = "/api/v1/connectors/{id}",
@@ -365,7 +377,7 @@ async fn delete_connector(
     let row = super::get_for(&state.db, &current, &id, true).await?;
     let users = super::agents_using(&state.db, &row.id).await?;
     super::delete(&state.db, &row.id).await?;
-    restart_running(&state, &users).await?;
+    state.agents.refresh_connectors(&users).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -481,9 +493,10 @@ async fn connector_oauth_callback(
     };
     match oauth::finish(&state.connectors, &current.user.id, callback).await {
         Ok(id) => {
-            if let Err(error) = restart_agents_using(&state, &id).await {
-                tracing::warn!(connector = %id, %error, "could not restart agents after a sign-in");
+            if let Err(error) = refresh_agents_using(&state, &id).await {
+                tracing::warn!(connector = %id, %error, "could not reconnect agents after a sign-in");
             }
+            state.agents.signed_in(&id);
             let space = connector_space(&state, &id).await;
             Redirect::to(&connectors_page(space.as_deref(), &[("connected", &id)]))
         }
@@ -571,7 +584,8 @@ async fn get_agent_connectors(
     }))
 }
 
-/// Chooses the connectors an agent uses. A running agent restarts when they change.
+/// Chooses the connectors an agent uses. A running agent picks up the change once its current
+/// work settles.
 #[utoipa::path(
     put,
     path = "/api/v1/agents/{id}/connectors",
@@ -609,7 +623,10 @@ async fn set_agent_connectors(
     let before = super::connector_ids_for_agent(&state.db, &agent.id).await?;
     if before != wanted {
         super::set_agent_connectors(&state.db, &agent.id, &wanted).await?;
-        restart_running(&state, std::slice::from_ref(&agent.id)).await?;
+        state
+            .agents
+            .refresh_connectors(std::slice::from_ref(&agent.id))
+            .await;
     }
     Ok(Json(AgentConnectors {
         connector_ids: wanted,
@@ -678,19 +695,8 @@ fn apply_auth(row: &mut Row, credentials: &mut Credentials, changes: AuthChanges
     Ok(())
 }
 
-async fn restart_agents_using(state: &AppState, connector_id: &str) -> ApiResult<()> {
+async fn refresh_agents_using(state: &AppState, connector_id: &str) -> ApiResult<()> {
     let users = super::agents_using(&state.db, connector_id).await?;
-    restart_running(state, &users).await
-}
-
-async fn restart_running(state: &AppState, agent_ids: &[String]) -> ApiResult<()> {
-    for agent_id in agent_ids {
-        let running = crate::agents::get(&state.db, agent_id)
-            .await?
-            .is_some_and(|agent| agent.desired_state == DesiredState::Running);
-        if running {
-            state.agents.restart(agent_id).await;
-        }
-    }
+    state.agents.refresh_connectors(&users).await;
     Ok(())
 }

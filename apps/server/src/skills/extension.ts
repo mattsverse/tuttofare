@@ -1,9 +1,9 @@
 // Written by Tuttofare to <home>/.pi/agent/extensions/tuttofare-skills.ts on every start; edits are
 // overwritten. Two jobs:
 //
-// - Reload: Tuttofare rewrites ~/.pi/agent/skills when the agent's skills change, then sends the
-//   reload command so pi lists the new set. pi cannot reload during a run, so a busy agent reloads
-//   once it settles.
+// - Reload: Tuttofare rewrites ~/.pi/agent/skills or ~/.pi/agent/mcp.json when the agent's skills
+//   or connectors change, then sends the reload command so pi lists the new skills and connects to
+//   the new servers. pi cannot reload during a run, so a busy agent reloads once it settles.
 // - Confirmation: pi loads a skill by reading its SKILL.md. Before that read, Tuttofare asks a
 //   person (Allow, Always allow, Deny) unless the skill is always allowed. An allowed skill is not
 //   asked about again until the run settles. The question travels like the tools in tools.ts: an
@@ -14,7 +14,7 @@ import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ExtensionAPI, isToolCallEventType } from '@earendil-works/pi-coding-agent'
 
-const COMMAND = 'tuttofare-reload-skills'
+const COMMAND = 'tuttofare-reload'
 const CALL_TITLE = 'tuttofare:tool'
 const SKILLS_DIR = join(homedir(), '.pi', 'agent', 'skills')
 
@@ -53,7 +53,7 @@ export default function tuttofareSkills(pi: ExtensionAPI) {
   const allowed = new Set<string>()
 
   pi.registerCommand(COMMAND, {
-    description: 'Read the skills Tuttofare gives this agent again',
+    description: 'Read the skills and connectors Tuttofare gives this agent again',
     handler: async (_args, ctx) => {
       if (!ctx.isIdle()) {
         reloadPending = true

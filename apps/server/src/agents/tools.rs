@@ -1,5 +1,5 @@
-//! Tools an agent uses to manage itself (its description, its avatar, its schedules, watches and
-//! skills), to use its computer and to message the other agents of its space.
+//! Tools an agent uses to manage itself (its description, its avatar, its schedules, watches,
+//! skills and connectors), to use its computer and to message the other agents of its space.
 //!
 //! The pi extension in `tools.ts` reaches them over pi's dialog protocol, so it needs no network
 //! access or credentials: each call opens an `editor` dialog titled [`CALL_TITLE`] whose `prefill`
@@ -122,6 +122,14 @@ enum Call {
     RequestSkillUse {
         name: String,
     },
+    SearchConnectors {
+        #[serde(default)]
+        query: String,
+    },
+    UseConnector {
+        id: String,
+    },
+    AddConnector(crate::connectors::AddParams),
     ListAgents {},
     SendMessage {
         to: String,
@@ -381,22 +389,11 @@ async fn dispatch(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<
         | Call::ComputerReadFile { .. }
         | Call::ComputerWriteFile { .. }
         | Call::ComputerSleep {}) => dispatch_computer(computers, computer_id, call).await,
-        Call::ListAgents {} => {
-            let others = super::list(db, &agent.space_id).await?;
-            Ok(json!(
-                others
-                    .iter()
-                    .filter(|other| other.id != agent.id)
-                    .map(|other| json!({
-                        "id": other.id,
-                        "name": other.name,
-                        "description": other.description,
-                        "running": other.desired_state == DesiredState::Running,
-                    }))
-                    .collect::<Vec<_>>()
-            ))
-        }
+        Call::ListAgents {} => list_agents(db, &agent).await,
         Call::SendMessage { to, message } => send_message(agents, &agent, &to, &message).await,
+        call @ (Call::SearchConnectors { .. }
+        | Call::UseConnector { .. }
+        | Call::AddConnector(_)) => dispatch_connector(agents, &agent, call).await,
         call @ (Call::ListSkills {}
         | Call::SaveSkill { .. }
         | Call::DeleteSkill { .. }
@@ -614,6 +611,22 @@ fn refresh_skills_later(agents: &Supervisor, agent_ids: Vec<String>) {
     tokio::spawn(async move { agents.refresh_skills(&agent_ids).await });
 }
 
+/// The connector tools (`connectors::agent_tools`).
+async fn dispatch_connector(
+    agents: &Supervisor,
+    agent: &AgentRecord,
+    call: Call,
+) -> ApiResult<Value> {
+    match call {
+        Call::SearchConnectors { query } => {
+            crate::connectors::search_connectors(agents, agent, &query).await
+        }
+        Call::UseConnector { id } => crate::connectors::use_connector(agents, agent, &id).await,
+        Call::AddConnector(params) => crate::connectors::add_connector(agents, agent, params).await,
+        _ => Err(ApiError::internal("not a connector tool")),
+    }
+}
+
 /// The tools between an agent and its sub-agents.
 async fn dispatch_subagent(
     agents: &Supervisor,
@@ -633,6 +646,23 @@ async fn dispatch_subagent(
         Call::MessageParent { message } => subagents::message_parent(agents, agent, &message).await,
         _ => Err(ApiError::internal("not a sub-agent tool")),
     }
+}
+
+/// The other agents of `agent`'s space.
+async fn list_agents(db: &Db, agent: &AgentRecord) -> ApiResult<Value> {
+    let others = super::list(db, &agent.space_id).await?;
+    Ok(json!(
+        others
+            .iter()
+            .filter(|other| other.id != agent.id)
+            .map(|other| json!({
+                "id": other.id,
+                "name": other.name,
+                "description": other.description,
+                "running": other.desired_state == DesiredState::Running,
+            }))
+            .collect::<Vec<_>>()
+    ))
 }
 
 /// Delivers `message` from `sender` to another agent of its space, named by id or name. Agents

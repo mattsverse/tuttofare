@@ -21,6 +21,7 @@ export const zAgentSkills = z.object({
  */
 export const zAnswerInputRequest = z.object({
     confirmed: z.nullish(z.boolean()),
+    fields: z.optional(z.record(z.string(), z.string())),
     run_id: z.nullish(z.string()),
     value: z.nullish(z.string())
 });
@@ -206,6 +207,21 @@ export const zInfisicalConfig = z.object({
 });
 
 /**
+ * A value a person fills in with their answer, such as an API key for a connector an agent
+ * adds. The agent never sees secret ones.
+ */
+export const zInputField = z.object({
+    description: z.nullish(z.string()),
+    label: z.string(),
+    name: z.string(),
+    options: z.array(z.string()),
+    placeholder: z.nullish(z.string()),
+    required: z.boolean(),
+    secret: z.boolean(),
+    value: z.nullish(z.string())
+});
+
+/**
  * What an input holds.
  */
 export const zInputFormat = z.enum(['password', 'uri']);
@@ -258,12 +274,15 @@ export const zInputKind = z.enum([
  */
 export const zInputRequest = z.object({
     expires_at: z.nullish(z.int()),
+    fields: z.array(zInputField),
     id: z.string(),
     kind: zInputKind,
     message: z.nullish(z.string()),
     options: z.array(z.string()),
+    owners_only: z.boolean(),
     placeholder: z.nullish(z.string()),
     prefill: z.nullish(z.string()),
+    sign_in_connector_id: z.nullish(z.string()),
     title: z.string()
 });
 

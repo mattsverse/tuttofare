@@ -274,7 +274,8 @@ export const getAgentConnectorsOptions = (options: Options<GetAgentConnectorsDat
 });
 
 /**
- * Chooses the connectors an agent uses. A running agent restarts when they change.
+ * Chooses the connectors an agent uses. A running agent picks up the change once its current
+ * work settles.
  */
 export const setAgentConnectorsMutation = (options?: Partial<Options<SetAgentConnectorsData>>): UseMutationOptions<SetAgentConnectorsResponse, SetAgentConnectorsError, Options<SetAgentConnectorsData>> => {
     const mutationOptions: UseMutationOptions<SetAgentConnectorsResponse, SetAgentConnectorsError, Options<SetAgentConnectorsData>> = {
@@ -698,7 +699,7 @@ export const connectorOAuthClientOptions = (options?: Options<ConnectorOAuthClie
 });
 
 /**
- * Deletes a connector. Running agents that used it restart without it.
+ * Deletes a connector. Running agents that used it drop it once their current work settles.
  */
 export const deleteConnectorMutation = (options?: Partial<Options<DeleteConnectorData>>): UseMutationOptions<DeleteConnectorResponse, DeleteConnectorError, Options<DeleteConnectorData>> => {
     const mutationOptions: UseMutationOptions<DeleteConnectorResponse, DeleteConnectorError, Options<DeleteConnectorData>> = {
@@ -715,7 +716,7 @@ export const deleteConnectorMutation = (options?: Partial<Options<DeleteConnecto
 };
 
 /**
- * Changes a connector. Running agents that use it restart to pick up the change.
+ * Changes a connector. Running agents that use it reconnect once their current work settles.
  */
 export const updateConnectorMutation = (options?: Partial<Options<UpdateConnectorData>>): UseMutationOptions<UpdateConnectorResponse, UpdateConnectorError, Options<UpdateConnectorData>> => {
     const mutationOptions: UseMutationOptions<UpdateConnectorResponse, UpdateConnectorError, Options<UpdateConnectorData>> = {

@@ -1,6 +1,6 @@
 // Written by Tuttofare to <home>/.pi/agent/extensions/tuttofare-tools.ts on every start; edits are
 // overwritten. Tools for the agent to manage itself (its description, its avatar, its schedules, its
-// watches and its skills) and to message the other agents of its space.
+// watches, its skills and its connectors) and to message the other agents of its space.
 // Each call travels to Tuttofare as an `editor` dialog titled "tuttofare:tool", which Tuttofare
 // answers itself (apps/server/src/agents/tools.rs); no person sees it.
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
@@ -238,6 +238,79 @@ export default function tuttofareTools(pi: ExtensionAPI) {
     label: 'Delete skill',
     description: 'Delete a skill you saved. Skills made by people or other agents can only be deleted by them.',
     parameters: Type.Object({ name: Type.String({ description: 'The skill name from list_skills' }) }),
+  })
+
+  tool({
+    name: 'search_connectors',
+    label: 'Search connectors',
+    description:
+      "Find a connector (an MCP server that gives you tools for another service, such as GitHub or Linear). Searches your space's connectors first (enabled_for_you says whether you have it), then the shared catalog (entries with their inputs). Every word of the query must match; an empty query lists everything.",
+    promptGuidelines: [
+      'When a task needs a service you have no tools for, call search_connectors before saying you cannot do it.',
+      'Prefer, in order: a connector of your space (use_connector), a catalog entry (add_connector with catalog_id), and only then adding the server by hand (add_connector with url).',
+    ],
+    parameters: Type.Object({
+      query: Type.String({ description: 'Words to look for, such as "linear" or "calendar"' }),
+    }),
+  })
+
+  tool({
+    name: 'use_connector',
+    label: 'Use connector',
+    description:
+      "Turn on one of your space's connectors for yourself, once the person approves. If it needs a sign-in, you wait until an owner signs in or skips it. Its tools arrive once this turn ends.",
+    parameters: Type.Object({
+      id: Type.String({ description: 'The connector id from search_connectors (the "id" of a space result)' }),
+    }),
+  })
+
+  tool({
+    name: 'add_connector',
+    label: 'Add connector',
+    description:
+      "Add a connector to your space and turn it on for yourself, once an owner of the space approves it. Give a catalog entry (catalog_id and its non-secret inputs), or a server by hand: its streamable HTTP URL, a name and how it authenticates. Never pass secrets such as API keys or tokens: the person enters them in the approval. OAuth servers are signed in to by an owner next, and you wait until then. Its tools arrive once this turn ends.",
+    promptGuidelines: [
+      'Call search_connectors before add_connector, and do not add a connector your space already has.',
+      'When adding a server by hand, take its streamable HTTP URL (often ending in /mcp, not /sse) and how it authenticates from its documentation.',
+    ],
+    parameters: Type.Object({
+      catalog_id: Type.Optional(Type.String({ description: 'A catalog entry from search_connectors' })),
+      inputs: Type.Optional(
+        Type.Record(Type.String(), Type.String(), {
+          description: 'Catalog entry inputs by name, except secret ones, which the person enters',
+        }),
+      ),
+      id: Type.Optional(
+        Type.String({
+          description:
+            'The server name you will see, as in mcp__<id>__<tool>: lower-case letters, digits and -. Chosen for you when left out.',
+          maxLength: 40,
+        }),
+      ),
+      name: Type.Optional(Type.String({ description: 'By hand: what people see, such as "Linear"', maxLength: 100 })),
+      url: Type.Optional(Type.String({ description: "By hand: the server's streamable HTTP URL" })),
+      description: Type.Optional(
+        Type.String({ description: 'By hand: what the server offers, in a sentence', maxLength: 500 }),
+      ),
+      auth_kind: Type.Optional(
+        Type.Union([Type.Literal('none'), Type.Literal('headers'), Type.Literal('oauth')], {
+          description:
+            'By hand: none; headers (an API key or token sent as a header; the person enters its value); or oauth (an owner signs in)',
+        }),
+      ),
+      header_names: Type.Optional(
+        Type.Array(Type.String(), { description: 'By hand, for headers: their names, such as ["Authorization"]' }),
+      ),
+      oauth_scope: Type.Optional(Type.String({ description: 'By hand, for oauth: scopes to ask for, space-separated' })),
+      oauth_client_id: Type.Optional(
+        Type.String({ description: 'By hand, for oauth: a client id the server documents, if it needs one' }),
+      ),
+      exposure: Type.Optional(
+        Type.Union([Type.Literal('codemode'), Type.Literal('deferred'), Type.Literal('direct')], {
+          description: 'How its tools reach you. Leave out for the default.',
+        }),
+      ),
+    }),
   })
 
   tool({

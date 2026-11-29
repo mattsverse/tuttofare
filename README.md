@@ -127,7 +127,7 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   `created_by_agent_id`, is turned on for it, and is the only kind it may change or delete. Each save or delete
   waits for a person to approve it. Each agent's skills
   are written to `home/.pi/agent/skills/<name>/SKILL.md` (Tuttofare owns that directory) at launch and on every
-  change. A running agent then gets `/tuttofare-reload-skills`, a command from `skills/extension.ts` (written as
+  change. A running agent then gets `/tuttofare-reload`, a command from `skills/extension.ts` (written as
   `tuttofare-skills.ts`) that reloads pi's resources, after the current run if busy, so skills never restart
   an agent. Sub-agents get their parent's skills and cannot save any.
 - Skill confirmations: before pi reads a skill's `SKILL.md` (how it loads one), the same extension asks
@@ -311,8 +311,22 @@ Connectors are MCP servers (streamable HTTP) a space's owner adds once in Settin
   when the server refuses one, so running agents need no restart. A refused refresh asks the person to sign in
   again (`auth_error`).
 - `exposure` is pi's: `codemode` (default), `deferred` or `direct`. Tools are named `mcp__<id>__<tool>`.
-- Editing a connector, finishing a sign-in or changing an agent's connectors restarts the running agents
-  concerned. "Check connection" (`POST /api/v1/connectors/{id}/check`) lists the server's tools.
+- Editing a connector, finishing a sign-in or changing an agent's connectors does not restart anything:
+  Tuttofare rewrites the agents' `mcp.json` and sends `/tuttofare-reload` (the skills reload, which also
+  reconnects pi's MCP servers), after the current run when one is going. Every launch therefore gets a
+  `TUTTOFARE_MCP_TOKEN`, even with no connectors yet. "Check connection" (`POST
+  /api/v1/connectors/{id}/check`) lists the server's tools.
+- **Agents add connectors** (`connectors/agent_tools.rs`). Agents a person made get `search_connectors`
+  (the space's connectors, then the catalog), `use_connector` (turn one of the space's on for itself; any
+  member approves) and `add_connector` (a catalog entry with its inputs, or a server by hand: URL, name,
+  `auth_kind`, header names; an owner approves, as on the Connectors page). Agents never pass secrets:
+  password inputs are refused, and header values are never asked of them. The approval is one of
+  Tuttofare's own questions (`Supervisor::ask`), whose `fields` the person fills in. These go as `fields`
+  with the first option to `answerInput`, which refuses an option on an `owners_only` question from a
+  member (anyone may dismiss it). An OAuth connector that is not signed in asks next with a
+  `sign_in_connector_id` question: the card opens the sign-in, and the OAuth callback answers it
+  (`Supervisor::signed_in`) with "Signed in", which is not one of its options, so only that callback can
+  give it. The tools arrive after the agent's turn ends.
 - Like custom providers, the server makes these requests itself, so a connector can reach whatever this
   server can reach.
 

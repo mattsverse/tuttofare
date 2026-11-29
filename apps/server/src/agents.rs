@@ -11,8 +11,8 @@ use utoipa::ToSchema;
 
 pub use routes::router;
 pub use supervisor::{
-    AgentEvent, AgentStatus, AnswerError, InputAnswer, InputKind, InputRequest, RunState,
-    StatusChange, Supervisor, history,
+    AgentEvent, AgentStatus, Answer, AnswerError, InputAnswer, InputField, InputKind, InputRequest,
+    Question, RunState, SIGNED_IN, StatusChange, Supervisor, history,
 };
 
 use crate::auth::CurrentUser;
