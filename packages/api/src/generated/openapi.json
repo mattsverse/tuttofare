@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "paths": {
     "/api/v1/agents/{id}": {
@@ -2277,6 +2277,221 @@
             }
           },
           "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/passkeys": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The signed-in user's passkeys.",
+        "operationId": "listPasskeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PasskeyInfo"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/passkeys/registration": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Starts adding a passkey to the signed-in user.",
+        "operationId": "startPasskeyRegistration",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegistrationChallenge"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Passkeys are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/passkeys/registration/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Checks the new credential and adds it to the signed-in user.",
+        "operationId": "finishPasskeyRegistration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishPasskeyRegistration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Expired, or the credential does not check out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The passkey is already added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/passkeys/sign-in": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Starts signing in with a passkey. The browser offers the passkeys it has for this site.",
+        "operationId": "startPasskeySignIn",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeySignInChallenge"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Passkeys are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/passkeys/sign-in/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Signs in with the passkey the browser chose.",
+        "operationId": "finishPasskeySignIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishPasskeySignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or invalid passkey",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/passkeys/{id}": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Removes one of the signed-in user's passkeys.",
+        "operationId": "deletePasskey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Passkey id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7037,6 +7252,48 @@
           "direct"
         ]
       },
+      "FinishPasskeyRegistration": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "credential"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The new credential's `toJSON()`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to call the passkey, such as the device it is on. Defaults to \"Passkey\"."
+          }
+        }
+      },
+      "FinishPasskeySignIn": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "credential"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The assertion's `toJSON()`."
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/TokenDelivery"
+          }
+        }
+      },
       "HeaderInput": {
         "type": "object",
         "description": "A header to send. Without a `value`, an existing header of that name keeps its value.",
@@ -7394,6 +7651,69 @@
           },
           "reasoning": {
             "type": "boolean"
+          }
+        }
+      },
+      "PasskeyInfo": {
+        "type": "object",
+        "description": "A passkey someone can sign in with. The key itself never leaves the server.",
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last signed someone in, in milliseconds since the Unix epoch."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PasskeyRegistrationChallenge": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "options"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string",
+            "description": "Send this back with the new credential."
+          },
+          "options": {
+            "type": "object",
+            "description": "`PublicKeyCredentialCreationOptionsJSON` under `publicKey`, for\n`PublicKeyCredential.parseCreationOptionsFromJSON`."
+          }
+        }
+      },
+      "PasskeySignInChallenge": {
+        "type": "object",
+        "required": [
+          "ceremony_id",
+          "options"
+        ],
+        "properties": {
+          "ceremony_id": {
+            "type": "string",
+            "description": "Send this back with the assertion."
+          },
+          "options": {
+            "type": "object",
+            "description": "`PublicKeyCredentialRequestOptionsJSON` under `publicKey`, for\n`PublicKeyCredential.parseRequestOptionsFromJSON`."
           }
         }
       },

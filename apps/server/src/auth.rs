@@ -1,9 +1,10 @@
-//! Password sign-in with server-side sessions.
+//! Password and passkey sign-in with server-side sessions.
 //!
 //! A session token is 32 random bytes. The database stores only its SHA-256, so a leaked database
 //! cannot sign anyone in. Browsers carry the token in an `HttpOnly` cookie; other clients send
 //! `Authorization: Bearer <token>`. The cookie wins when both are present.
 
+mod passkeys;
 mod password;
 mod repo;
 mod routes;
@@ -15,14 +16,21 @@ use axum::http::request::Parts;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
+use utoipa_axum::router::OpenApiRouter;
 
+pub use passkeys::Passkeys;
 pub(crate) use repo::user_by_id;
 pub use repo::{Role, User, delete_expired_sessions};
-pub use routes::router;
 
 use crate::app::AppState;
 use crate::config::Config;
 use crate::error::ApiError;
+
+/// Sign-in, sessions and passkeys.
+#[must_use]
+pub fn router() -> OpenApiRouter<AppState> {
+    routes::router().merge(passkeys::router())
+}
 
 pub(crate) fn cookie_name(config: &Config) -> &'static str {
     // `__Host-` makes the browser refuse the cookie unless it is Secure, host-only and on `/`.

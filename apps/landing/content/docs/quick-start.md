@@ -39,6 +39,8 @@ WARN no accounts yet. Create the admin account at http://localhost:8080/setup?to
 
 Open it, then enter your name, email and a password. This account owns a space called **Personal**.
 
+To sign in with your fingerprint, face or device PIN, add a passkey under **Profile** afterwards.
+
 ## 3. Connect a model provider
 
 Open **Settings → Model providers**, choose a provider and paste its API key. The key is stored encrypted

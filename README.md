@@ -47,6 +47,11 @@ committed client is stale.
 ## Auth
 
 - Email + password (Argon2id). First-run setup is guarded by a one-time token printed at start.
+- Passkeys (WebAuthn, `webauthn-rs`), added from the profile once signed in. Sign-in uses discoverable
+  credentials, so the login page offers them in the email field's autofill and behind a button; the
+  passkey's user handle is the user id. Ceremony state lives in memory for five minutes
+  (`apps/server/src/auth/passkeys.rs`). Passkeys are off unless `TUTTOFARE_ORIGIN` is on a domain name
+  (browsers refuse IP addresses): run `TUTTOFARE_ORIGIN=http://localhost:8888 just dev` to try them.
 - Server-side sessions: the database stores only the SHA-256 of each 32-byte token.
 - Browsers get an `HttpOnly; SameSite=Lax` cookie (`__Host-` and `Secure` when the origin is `https://`).
   Scripts log in with `"delivery": "token"` and send `Authorization: Bearer <token>`.

@@ -43,9 +43,12 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 utoipa = "6"
 utoipa-axum = "0.3"
 uuid = { version = "1.29.3", features = ["v7"] }
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["conditional-ui"] }
+webauthn-rs-proto = { version = "=0.6.2", default-features = false }
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
