@@ -87,7 +87,18 @@ function PanelBody({
           <AgentModel agent={agent} onSaved={onSaved} />
         </section>
 
-        {agent.subtask ? (
+        {agent.subtask?.computer === 'separate' ? (
+          <>
+            <p className="mt-8 text-sm text-muted-foreground">
+              A sub-agent on a separate computer: it works only on a computer of its own, deleted with it, and uses the
+              connectors of the agent that started it. Its last message goes to that agent as its report, with a copy of
+              /root/outputs from its computer.
+            </p>
+            <section className="mt-8">
+              <AgentComputer agentId={agent.id} onOpenScreen={onOpenScreen} />
+            </section>
+          </>
+        ) : agent.subtask ? (
           <p className="mt-8 text-sm text-muted-foreground">
             A sub-agent: it shares the working directory and computer of the agent that started it, and uses that
             agent's connectors and skills. Its last message goes to that agent as its report.

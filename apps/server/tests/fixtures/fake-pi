@@ -8,6 +8,8 @@
 # $HOME/commands and handled without a run, as pi does. A prompt starting "compact" is left out of
 # get_messages afterwards, as if a compaction had dropped it.
 #
+# "fail" ends its run with a model error, as pi reports one.
+#
 # get_messages returns a fixed user message, then fake pi's last prompt and reply when it has one.
 #
 # Command keys arrive sorted (`id`, `message`, ..., `type`), which the sed patterns rely on.
@@ -21,11 +23,14 @@ printf '%s\n' "${TUTTOFARE_SCREEN_IMAGES:-}" > "$HOME/screen-images"
 echo "fake pi ready" >&2
 last=""
 lastprompt=""
+lasterror=""
 
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
   type=$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p')
   message=$(printf '%s' "$line" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p' | tr -d '\\')
+  # A parent agent's message arrives under a header line; "ask" as its text still asks.
+  case "$line" in *'\nask"'*) message=ask ;; esac
   case "$type" in
     prompt)
       case "$message" in
@@ -54,6 +59,14 @@ while IFS= read -r line; do
       if [ "$message" = "slow" ]; then
         continue
       fi
+      if [ "$message" = "fail" ]; then
+        last=""
+        lastprompt="$message"
+        lasterror="The model is overloaded."
+        printf '{"type":"agent_settled","aborted":false}\n'
+        continue
+      fi
+      lasterror=""
       if [ "$message" = "describe" ]; then
         printf '{"type":"extension_ui_request","id":"tool-1","method":"editor","title":"tuttofare:tool","prefill":"{\\"tool\\":\\"set_description\\",\\"params\\":{\\"description\\":\\"Watches the weather\\"}}"}\n'
         continue
@@ -83,7 +96,9 @@ while IFS= read -r line; do
       ;;
     get_messages)
       reply=""
-      if [ -n "$last" ]; then
+      if [ -n "$lasterror" ]; then
+        reply=$(printf ',{"role":"user","content":[{"type":"text","text":"%s"}]},{"role":"assistant","stopReason":"error","errorMessage":"%s","content":[]}' "$lastprompt" "$lasterror")
+      elif [ -n "$last" ]; then
         reply=$(printf ',{"role":"user","content":[{"type":"text","text":"%s"}]},{"role":"assistant","content":[{"type":"text","text":"%s"}]}' "$lastprompt" "$last")
       fi
       printf '{"id":"%s","type":"response","command":"get_messages","success":true,"data":{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}%s]}}\n' "$id" "$reply"

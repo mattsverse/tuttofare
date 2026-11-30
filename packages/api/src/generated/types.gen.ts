@@ -1352,9 +1352,15 @@ export type StopTeachRequest = {
 };
 
 /**
+ * Where a sub-agent works.
+ */
+export type SubagentComputer = 'shared' | 'separate';
+
+/**
  * What makes an agent a sub-agent: its parent and the task it was started for.
  */
 export type Subtask = {
+    computer: SubagentComputer;
     /**
      * When it last finished, in epoch milliseconds.
      */

@@ -576,7 +576,8 @@ async fn computer_screen(
 /// Takes control of the computer's screen for the signed-in person, or keeps it. Control ends
 /// unless renewed with this call at least every minute, after 10 minutes without input, or when
 /// handed back. While a person has control the agent's screen tools wait, and over VNC only their
-/// keyboard and mouse reach the computer. A sub-agent's computer is its top agent's.
+/// keyboard and mouse reach the computer. A sub-agent's computer is its top agent's, unless it
+/// runs on a separate one.
 #[utoipa::path(
     post,
     path = "/api/v1/agents/{id}/computer/control",
@@ -683,7 +684,7 @@ async fn release_computer_control(
 /// The agent that owns the computer `id` uses: `id` itself, or the top of its tree.
 async fn computer_owner(state: &AppState, current: &CurrentUser, id: &str) -> ApiResult<String> {
     let agent = agents::get_for(&state.db, current, id).await?;
-    let owner = agents::subagents::place(&state.db, &agent).await?.root_id;
+    let owner = agents::subagents::place(&state.db, &agent).await?.home_id;
     if !state.computers.has(&owner).await? {
         return Err(super::no_computer());
     }

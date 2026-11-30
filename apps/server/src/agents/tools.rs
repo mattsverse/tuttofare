@@ -428,8 +428,8 @@ async fn dispatch(
         .ok_or_else(|| ApiError::internal("the agent no longer exists"))?;
     let place = subagents::place(db, &agent).await?;
     check_audience(&call, &place)?;
-    // A sub-agent uses the computer of the agent at the top of its tree.
-    let computer_id = place.root_id.as_str();
+    // A sub-agent uses the computer of the agent at the top of its tree, or its own.
+    let computer_id = place.home_id.as_str();
     let profile = |description: &str, avatar: &Avatar| {
         json!({
             "name": agent.name,

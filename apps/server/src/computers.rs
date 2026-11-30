@@ -25,6 +25,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -90,6 +92,16 @@ if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 "$1" "$shell" -c "
 exec "$shell" -c "$2""#;
 const READ_SCRIPT: &str = r#"head -c "$1" -- "$2""#;
 const WRITE_SCRIPT: &str = r#"mkdir -p -- "$(dirname -- "$1")" && cat > "$1""#;
+/// Prints the directory `$1` as a base64 tar archive, or exits 3 when there is none. A temporary
+/// file rather than a pipe, so a failing `tar` fails the script.
+const ARCHIVE_SCRIPT: &str = r#"[ -d "$1" ] || exit 3
+archive=$(mktemp) || exit 1
+COPYFILE_DISABLE=1 tar -cf "$archive" "$1" && base64 < "$archive"
+status=$?
+rm -f "$archive"
+exit $status"#;
+/// Packing a directory of up to [`Computers::archive`]'s limit.
+const ARCHIVE_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Whether the box is running. A sleeping box keeps its files and wakes on use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -794,6 +806,81 @@ impl Computers {
         self.require(agent_id).await?.view()
     }
 
+    /// The settings another computer like the agent's would start with: its provider, image and
+    /// auto-sleep. `None` when the agent has no computer.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be read or the computer's provider is unknown.
+    pub async fn settings(&self, agent_id: &str) -> ApiResult<Option<NewComputer>> {
+        let Some(row) = self.row(agent_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(NewComputer {
+            provider: row.kind()?,
+            image: Some(row.image),
+            auto_sleep_minutes: row.auto_sleep_minutes,
+        }))
+    }
+
+    /// The directory `dir` (relative to where `computer_run` starts) as a tar archive of at most
+    /// `limit` bytes, waking the box. `None` when the agent has no computer, its box was never
+    /// made, or the directory does not exist.
+    ///
+    /// # Errors
+    ///
+    /// When the directory cannot be packed, is larger than `limit`, or the provider fails.
+    pub async fn archive(
+        &self,
+        agent_id: &str,
+        dir: &str,
+        limit: usize,
+    ) -> ApiResult<Option<Vec<u8>>> {
+        let made = self
+            .row(agent_id)
+            .await?
+            .is_some_and(|row| row.provider_ref.is_some());
+        if !made {
+            return Ok(None);
+        }
+        let output = self
+            .exec(
+                agent_id,
+                ExecRequest {
+                    argv: script(ARCHIVE_SCRIPT, &[dir]),
+                    stdin: None,
+                    timeout: ARCHIVE_TIMEOUT,
+                    // base64 takes 4 bytes for every 3, plus line breaks.
+                    output_limit: limit / 3 * 4 + limit / 30 + 1024,
+                },
+            )
+            .await?;
+        if output.exit_code == Some(3) {
+            return Ok(None);
+        }
+        let failed = |reason: String| ApiError::BadRequest("computer_file_failed", reason);
+        let too_large = || {
+            failed(format!(
+                "{dir} is larger than {} MiB.",
+                limit / (1024 * 1024)
+            ))
+        };
+        if output.truncated {
+            return Err(too_large());
+        }
+        let encoded: Vec<u8> = succeeded(output, "pack")?
+            .into_iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        let archive = STANDARD
+            .decode(encoded)
+            .map_err(|error| failed(format!("Could not read the packed {dir}: {error}")))?;
+        if archive.len() > limit {
+            return Err(too_large());
+        }
+        Ok(Some(archive))
+    }
+
     /// Removes the agent's computer and the box with its files. Does nothing without one.
     ///
     /// # Errors
@@ -805,6 +892,15 @@ impl Computers {
         };
         let slot = self.slot(&row.id);
         let _lifecycle = slot.lifecycle.lock().await;
+        // Again under the lock: a wake that held it may have made the box meanwhile. Gone, or
+        // replaced by another computer (whose own lock this is not), means nothing is left to do.
+        let Some(row) = self
+            .row(agent_id)
+            .await?
+            .filter(|current| current.id == row.id)
+        else {
+            return Ok(());
+        };
         if let (Ok(kind), Some(reference)) = (row.kind(), row.provider_ref.as_deref()) {
             let credentials = self.credentials_for(&row).await?;
             self.inner
@@ -1155,12 +1251,14 @@ impl Computers {
         let provider = self.inner.providers.get(row.kind()?, &credentials);
         let slot = self.slot(&row.id);
         let _lifecycle = slot.lifecycle.lock().await;
-        let spec = row.spec();
-        let reference = row
-            .provider_ref
-            .clone()
-            .or_else(|| provider.reference(&spec));
-        match wake_box(provider, &spec, reference.as_deref()).await {
+        // Again under the lock: the computer may have been deleted (or replaced) while this waited,
+        // and a box made for it now would belong to nothing.
+        let row = self
+            .row(&row.agent_id)
+            .await?
+            .filter(|current| current.id == row.id)
+            .ok_or_else(no_computer)?;
+        match self.wake_box(provider, &row).await {
             Ok(reference) => {
                 self.record(&row.id, ComputerState::Awake, Some(&reference))
                     .await?;
@@ -1172,6 +1270,57 @@ impl Computers {
                 Err(error.into())
             }
         }
+    }
+
+    /// Wakes the box, making it first when the provider has none. Its handle is recorded as soon as
+    /// it is known, before the box is made when the provider names boxes itself, so deleting the
+    /// computer reaches a box whose making or first start failed.
+    async fn wake_box(
+        &self,
+        provider: Provider<'_>,
+        row: &ComputerRow,
+    ) -> Result<String, ProviderError> {
+        let spec = row.spec();
+        let known = row
+            .provider_ref
+            .clone()
+            .or_else(|| provider.reference(&spec));
+        if row.provider_ref.is_none()
+            && let Some(reference) = &known
+        {
+            self.remember(&row.id, reference).await?;
+        }
+        let state = match known.as_deref() {
+            Some(reference) => provider.state(reference).await?,
+            None => BoxState::Missing,
+        };
+        let reference = match (state, known) {
+            (BoxState::Awake, Some(reference)) => return Ok(reference),
+            (BoxState::Asleep, Some(reference)) => reference,
+            _ => {
+                let reference = provider.create(&spec).await?;
+                self.remember(&row.id, &reference).await?;
+                reference
+            }
+        };
+        provider.wake(&reference).await?;
+        Ok(reference)
+    }
+
+    /// Records the provider's handle for the computer's box.
+    async fn remember(&self, id: &str, reference: &str) -> Result<(), ProviderError> {
+        sqlx::query("UPDATE computers SET provider_ref = $1, updated_at = $2 WHERE id = $3")
+            .bind(reference)
+            .bind(now_millis())
+            .bind(id)
+            .execute(self.inner.db.pool())
+            .await
+            .map_err(|error| ProviderError::Failed(format!("could not record the box: {error}")))
+            .and_then(|done| {
+                (done.rows_affected() > 0)
+                    .then_some(())
+                    .ok_or_else(|| ProviderError::Failed("the computer was deleted".into()))
+            })
     }
 
     /// Stops the box. With `only_if_idle`, leaves it running when a command runs in it or it was
@@ -1260,31 +1409,6 @@ impl Computers {
 
     fn slot(&self, id: &str) -> Arc<Slot> {
         Arc::clone(lock(&self.inner.slots).entry(id.to_owned()).or_default())
-    }
-}
-
-/// Wakes the box, making it first when the provider has none. `reference` is `None` when the
-/// provider names a box only once it has made it.
-async fn wake_box(
-    provider: Provider<'_>,
-    spec: &BoxSpec,
-    reference: Option<&str>,
-) -> Result<String, ProviderError> {
-    let state = match reference {
-        Some(reference) => provider.state(reference).await?,
-        None => BoxState::Missing,
-    };
-    match (state, reference) {
-        (BoxState::Awake, Some(reference)) => Ok(reference.to_owned()),
-        (BoxState::Asleep, Some(reference)) => {
-            provider.wake(reference).await?;
-            Ok(reference.to_owned())
-        }
-        _ => {
-            let reference = provider.create(spec).await?;
-            provider.wake(&reference).await?;
-            Ok(reference)
-        }
     }
 }
 
@@ -1417,7 +1541,8 @@ mod tests {
         };
         let reference = docker.reference(&spec).unwrap();
         assert_eq!(docker.state(&reference).await.unwrap(), BoxState::Missing);
-        let reference = wake_box(docker, &spec, Some(&reference)).await.unwrap();
+        let reference = docker.create(&spec).await.unwrap();
+        docker.wake(&reference).await.unwrap();
         assert_eq!(docker.state(&reference).await.unwrap(), BoxState::Awake);
         let exec = |argv: Vec<String>, stdin: Option<&str>| {
             docker.exec(
@@ -1442,7 +1567,7 @@ mod tests {
 
         docker.sleep(&reference).await.unwrap();
         assert_eq!(docker.state(&reference).await.unwrap(), BoxState::Asleep);
-        wake_box(docker, &spec, Some(&reference)).await.unwrap();
+        docker.wake(&reference).await.unwrap();
         let read = exec(script(READ_SCRIPT, &["100", "notes/a.txt"]), None)
             .await
             .unwrap();

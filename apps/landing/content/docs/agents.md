@@ -62,13 +62,22 @@ sees who sent it, and answers with its own `send_message`. Stopped agents cannot
 An agent can start helpers for work that would block it: `spawn_subagent` takes a task, a prompt and,
 optionally, a name and model, and returns at once. A sub-agent:
 
-- shares the working directory and computer of its parent, and gets its instructions, connectors and skills;
+- shares the working directory and computer of its parent (unless started on a separate computer, below), and
+  gets its instructions, connectors and skills;
 - runs on the model the parent names, else the agent's **Sub-agent model** setting, else the parent's own model.
   If the sub-agent model is unavailable, it runs on the parent's model and a warning says so;
 - has the computer tools and `message_parent`, but cannot ask people questions, change its profile or message
   other agents;
 - reports back each time it settles: its last message is delivered to the parent;
 - stops after 10 minutes idle, and is deleted 10 minutes after reporting unless given new work.
+
+For work that needs isolation, the parent can pass `computer: "separate"`. The sub-agent then gets a fresh
+computer like the parent's (or one on the space's default provider) and works only there, through the computer
+tools: it cannot reach the parent's files, so the parent puts what it needs in the prompt, or it fetches it
+itself. It cannot use skills. Each time it reports, `/root/outputs` on its computer is copied to
+`subagents/<name>-<short id>/` in the parent's working directory, replacing the previous copy. Its computer
+is deleted with it, also when it fails or crashes or its parent is deleted; a stopped one keeps it until cleared. An agent
+can have at most 3 sub-agents on a separate computer at once.
 
 `max_subagents` (default 5, from 0 to 20; 0 turns the tools off) caps how many run at once. Stopping or
 deleting an agent does the same to its sub-agents.

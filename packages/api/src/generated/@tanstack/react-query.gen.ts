@@ -255,7 +255,8 @@ export const createComputerMutation = (options?: Partial<Options<CreateComputerD
  * Takes control of the computer's screen for the signed-in person, or keeps it. Control ends
  * unless renewed with this call at least every minute, after 10 minutes without input, or when
  * handed back. While a person has control the agent's screen tools wait, and over VNC only their
- * keyboard and mouse reach the computer. A sub-agent's computer is its top agent's.
+ * keyboard and mouse reach the computer. A sub-agent's computer is its top agent's, unless it
+ * runs on a separate one.
  */
 export const takeComputerControlMutation = (options?: Partial<Options<TakeComputerControlData>>): UseMutationOptions<TakeComputerControlResponse, TakeComputerControlError, Options<TakeComputerControlData>> => {
     const mutationOptions: UseMutationOptions<TakeComputerControlResponse, TakeComputerControlError, Options<TakeComputerControlData>> = {

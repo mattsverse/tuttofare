@@ -624,7 +624,7 @@
         "tags": [
           "computers"
         ],
-        "summary": "Takes control of the computer's screen for the signed-in person, or keeps it. Control ends\nunless renewed with this call at least every minute, after 10 minutes without input, or when\nhanded back. While a person has control the agent's screen tools wait, and over VNC only their\nkeyboard and mouse reach the computer. A sub-agent's computer is its top agent's.",
+        "summary": "Takes control of the computer's screen for the signed-in person, or keeps it. Control ends\nunless renewed with this call at least every minute, after 10 minutes without input, or when\nhanded back. While a person has control the agent's screen tools wait, and over VNC only their\nkeyboard and mouse reach the computer. A sub-agent's computer is its top agent's, unless it\nruns on a separate one.",
         "operationId": "takeComputerControl",
         "parameters": [
           {
@@ -8587,15 +8587,27 @@
           }
         }
       },
+      "SubagentComputer": {
+        "type": "string",
+        "description": "Where a sub-agent works.",
+        "enum": [
+          "shared",
+          "separate"
+        ]
+      },
       "Subtask": {
         "type": "object",
         "description": "What makes an agent a sub-agent: its parent and the task it was started for.",
         "required": [
           "parent_id",
           "task",
-          "state"
+          "state",
+          "computer"
         ],
         "properties": {
+          "computer": {
+            "$ref": "#/components/schemas/SubagentComputer"
+          },
           "finished_at": {
             "type": [
               "integer",

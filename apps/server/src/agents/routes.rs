@@ -407,12 +407,18 @@ async fn delete_agent(
     subagents::delete_descendants(&state.agents, &agent.id).await?;
     state.channels.stop_agent(&agent.id).await?;
     state.agents.stop(&agent.id).await;
-    // The box would outlive the agent's row. Its container carries a `tuttofare.agent` label, so
-    // one left behind here can still be found and removed by hand.
-    if let Err(error) = state.computers.destroy(&agent.id).await {
-        tracing::warn!(agent = %agent.id, %error, "could not remove the agent's computer");
+    match state.computers.destroy(&agent.id).await {
+        Ok(()) => {}
+        // A sub-agent's computer goes with it, or the sub-agent stays so trying again removes both.
+        Err(error) if agent.subtask.is_some() => return Err(error),
+        // The box would outlive the agent's row. Its container carries a `tuttofare.agent` label,
+        // so one left behind here can still be found and removed by hand.
+        Err(error) => {
+            tracing::warn!(agent = %agent.id, %error, "could not remove the agent's computer");
+        }
     }
     super::delete(&state.db, &agent.id).await?;
+    subagents::forget_outputs(&agent.id);
     state
         .agents
         .forget(&agent.id)

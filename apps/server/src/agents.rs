@@ -135,6 +135,34 @@ impl TaskState {
     }
 }
 
+/// Where a sub-agent works.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentComputer {
+    /// In the working directory, and on the computer, of the agent that started it.
+    #[default]
+    Shared,
+    /// On a computer and in a working directory of its own, both deleted with it.
+    Separate,
+}
+
+impl SubagentComputer {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Separate => "separate",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        if value == Self::Separate.as_str() {
+            Self::Separate
+        } else {
+            Self::Shared
+        }
+    }
+}
+
 /// What makes an agent a sub-agent: its parent and the task it was started for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Subtask {
@@ -146,6 +174,7 @@ pub struct Subtask {
     pub result: Option<String>,
     /// When it last finished, in epoch milliseconds.
     pub finished_at: Option<i64>,
+    pub computer: SubagentComputer,
 }
 
 /// An agent's stored configuration.
@@ -174,7 +203,7 @@ macro_rules! columns {
     () => {
         "id, space_id, name, description, avatar_style, avatar_seed, model, instructions, \
          desired_state, parent_id, task, task_state, task_result, task_finished_at, \
-         max_subagents, subagent_model, created_at, updated_at"
+         max_subagents, subagent_model, computer, created_at, updated_at"
     };
 }
 
@@ -196,6 +225,7 @@ struct AgentRow {
     task_finished_at: Option<i64>,
     max_subagents: i64,
     subagent_model: String,
+    computer: String,
     created_at: i64,
     updated_at: i64,
 }
@@ -212,6 +242,7 @@ impl From<AgentRow> for AgentRecord {
                 .unwrap_or(TaskState::Working),
             result: row.task_result,
             finished_at: row.task_finished_at,
+            computer: SubagentComputer::parse(&row.computer),
         });
         Self {
             avatar: Avatar {
@@ -363,10 +394,12 @@ pub(crate) async fn all_ids(db: &Db, space_id: &str) -> ApiResult<Vec<String>> {
 }
 
 /// Ids of sub-agents, anyone's, that finished their task before `before` (epoch milliseconds) and
-/// have not been given more work since.
+/// have not been given more work since. Those on a separate computer count failing as finishing,
+/// so their computer does not outlive them.
 pub(crate) async fn done_subagents(db: &Db, before: i64) -> ApiResult<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT id FROM agents WHERE parent_id IS NOT NULL AND task_state = 'done' \
+        "SELECT id FROM agents WHERE parent_id IS NOT NULL \
+         AND (task_state = 'done' OR (task_state = 'failed' AND computer = 'separate')) \
          AND task_finished_at < $1 ORDER BY task_finished_at",
     )
     .bind(before)
@@ -421,6 +454,7 @@ pub(crate) async fn create_subagent(
     fields: AgentFields,
     parent_id: &str,
     task: &str,
+    computer: SubagentComputer,
 ) -> ApiResult<AgentRecord> {
     let subtask = Subtask {
         parent_id: parent_id.to_owned(),
@@ -428,6 +462,7 @@ pub(crate) async fn create_subagent(
         state: TaskState::Working,
         result: None,
         finished_at: None,
+        computer,
     };
     insert(db, space_id, fields, DesiredState::Running, Some(subtask)).await
 }
@@ -463,7 +498,7 @@ async fn insert(
     sqlx::query(concat!(
         "INSERT INTO agents (",
         columns!(),
-        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)"
+        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)"
     ))
     .bind(&agent.id)
     .bind(&agent.space_id)
@@ -481,6 +516,7 @@ async fn insert(
     .bind(subtask.and_then(|subtask| subtask.finished_at))
     .bind(agent.max_subagents)
     .bind(agent.subagent_model.as_deref().unwrap_or(""))
+    .bind(subtask.map_or("shared", |subtask| subtask.computer.as_str()))
     .bind(agent.created_at)
     .bind(agent.updated_at)
     .execute(db.pool())
@@ -507,6 +543,62 @@ pub(crate) async fn set_task_state(
     .execute(db.pool())
     .await?;
     Ok(())
+}
+
+/// Sets a sub-agent working on new work from its parent, as of now.
+pub(crate) async fn assign_task(db: &Db, id: &str) -> ApiResult<()> {
+    sqlx::query(
+        "UPDATE agents SET task_state = $1, task_assigned_at = $2 \
+         WHERE id = $3 AND parent_id IS NOT NULL",
+    )
+    .bind(TaskState::Working.as_str())
+    .bind(now_millis())
+    .bind(id)
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
+/// Records a sub-agent's report of the run that settled at `settled_at` (epoch milliseconds) and
+/// that it finished now, unless it was cancelled or got new work since that run (in the same
+/// millisecond counts as since: such a run stays working rather than risk ending new work). False
+/// when so.
+pub(crate) async fn finish_task(
+    db: &Db,
+    id: &str,
+    settled_at: i64,
+    state: TaskState,
+    result: &str,
+) -> ApiResult<bool> {
+    let finished = sqlx::query(
+        "UPDATE agents SET task_state = $1, task_result = $2, task_finished_at = $3 \
+         WHERE id = $4 AND parent_id IS NOT NULL AND task_state <> $5 AND task_assigned_at < $6",
+    )
+    .bind(state.as_str())
+    .bind(result)
+    .bind(now_millis())
+    .bind(id)
+    .bind(TaskState::Cancelled.as_str())
+    .bind(settled_at)
+    .execute(db.pool())
+    .await?;
+    Ok(finished.rows_affected() > 0)
+}
+
+/// Marks a working sub-agent failed as of `at` (epoch milliseconds). False when it was not
+/// working, such as when its failure was already reported.
+pub(crate) async fn claim_failure(db: &Db, id: &str, at: i64) -> ApiResult<bool> {
+    let claimed = sqlx::query(
+        "UPDATE agents SET task_state = $1, task_finished_at = $2 \
+         WHERE id = $3 AND parent_id IS NOT NULL AND task_state = $4",
+    )
+    .bind(TaskState::Failed.as_str())
+    .bind(at)
+    .bind(id)
+    .bind(TaskState::Working.as_str())
+    .execute(db.pool())
+    .await?;
+    Ok(claimed.rows_affected() > 0)
 }
 
 /// Sets only the desired state, so a change by the supervisor cannot undo a concurrent edit.
