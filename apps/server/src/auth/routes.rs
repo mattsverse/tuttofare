@@ -13,7 +13,7 @@ use super::{CurrentUser, cookie_name, hash_token, new_token, password};
 use crate::app::AppState;
 use crate::error::{ApiError, ApiResult, Problem};
 
-pub fn router() -> OpenApiRouter<AppState> {
+pub(super) fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(setup_status, complete_setup))
         .routes(routes!(sign_up))
@@ -277,7 +277,7 @@ fn validate_name(name: &str) -> ApiResult<String> {
     Ok(name.to_owned())
 }
 
-async fn start_session(
+pub(super) async fn start_session(
     state: &AppState,
     headers: &HeaderMap,
     user: User,

@@ -307,6 +307,12 @@ export const zConnector = z.object({
     url: z.string()
 });
 
+export const zFinishPasskeyRegistration = z.object({
+    ceremony_id: z.string(),
+    credential: z.record(z.string(), z.unknown()),
+    name: z.nullish(z.string())
+});
+
 /**
  * A header to send. Without a `value`, an existing header of that name keeps its value.
  */
@@ -457,6 +463,26 @@ export const zModelOption = z.object({
     images: z.boolean(),
     name: z.string(),
     reasoning: z.boolean()
+});
+
+/**
+ * A passkey someone can sign in with. The key itself never leaves the server.
+ */
+export const zPasskeyInfo = z.object({
+    created_at: z.int(),
+    id: z.string(),
+    last_used_at: z.nullish(z.int()),
+    name: z.string()
+});
+
+export const zPasskeyRegistrationChallenge = z.object({
+    ceremony_id: z.string(),
+    options: z.record(z.string(), z.unknown())
+});
+
+export const zPasskeySignInChallenge = z.object({
+    ceremony_id: z.string(),
+    options: z.record(z.string(), z.unknown())
 });
 
 export const zPauseTeachRequest = z.object({
@@ -887,6 +913,12 @@ export const zAgentStatusEvent = z.object({
  * How the new session reaches the client.
  */
 export const zTokenDelivery = z.enum(['cookie', 'token']);
+
+export const zFinishPasskeySignIn = z.object({
+    ceremony_id: z.string(),
+    credential: z.record(z.string(), z.unknown()),
+    delivery: z.optional(zTokenDelivery)
+});
 
 export const zLoginRequest = z.object({
     delivery: z.optional(zTokenDelivery),
@@ -1366,6 +1398,26 @@ export const zLoginResponse = zSessionResponse;
 export const zLogoutResponse = z.void();
 
 export const zGetMeResponse = zUser;
+
+export const zListPasskeysResponse = z.array(zPasskeyInfo);
+
+export const zStartPasskeyRegistrationResponse = zPasskeyRegistrationChallenge;
+
+export const zFinishPasskeyRegistrationBody = zFinishPasskeyRegistration;
+
+export const zFinishPasskeyRegistrationResponse = zPasskeyInfo;
+
+export const zStartPasskeySignInResponse = zPasskeySignInChallenge;
+
+export const zFinishPasskeySignInBody = zFinishPasskeySignIn;
+
+export const zFinishPasskeySignInResponse = zSessionResponse;
+
+export const zDeletePasskeyPath = z.object({
+    id: z.string()
+});
+
+export const zDeletePasskeyResponse = z.void();
 
 export const zListSessionsResponse = z.array(zSessionInfo);
 

@@ -684,6 +684,31 @@ export type DesiredState = 'running' | 'stopped';
  */
 export type Exposure = 'codemode' | 'deferred' | 'direct';
 
+export type FinishPasskeyRegistration = {
+    ceremony_id: string;
+    /**
+     * The new credential's `toJSON()`.
+     */
+    credential: {
+        [key: string]: unknown;
+    };
+    /**
+     * What to call the passkey, such as the device it is on. Defaults to "Passkey".
+     */
+    name?: string | null;
+};
+
+export type FinishPasskeySignIn = {
+    ceremony_id: string;
+    /**
+     * The assertion's `toJSON()`.
+     */
+    credential: {
+        [key: string]: unknown;
+    };
+    delivery?: TokenDelivery;
+};
+
 /**
  * A header to send. Without a `value`, an existing header of that name keeps its value.
  */
@@ -859,6 +884,47 @@ export type ModelOption = {
     images: boolean;
     name: string;
     reasoning: boolean;
+};
+
+/**
+ * A passkey someone can sign in with. The key itself never leaves the server.
+ */
+export type PasskeyInfo = {
+    created_at: number;
+    id: string;
+    /**
+     * When it last signed someone in, in milliseconds since the Unix epoch.
+     */
+    last_used_at?: number | null;
+    name: string;
+};
+
+export type PasskeyRegistrationChallenge = {
+    /**
+     * Send this back with the new credential.
+     */
+    ceremony_id: string;
+    /**
+     * `PublicKeyCredentialCreationOptionsJSON` under `publicKey`, for
+     * `PublicKeyCredential.parseCreationOptionsFromJSON`.
+     */
+    options: {
+        [key: string]: unknown;
+    };
+};
+
+export type PasskeySignInChallenge = {
+    /**
+     * Send this back with the assertion.
+     */
+    ceremony_id: string;
+    /**
+     * `PublicKeyCredentialRequestOptionsJSON` under `publicKey`, for
+     * `PublicKeyCredential.parseRequestOptionsFromJSON`.
+     */
+    options: {
+        [key: string]: unknown;
+    };
 };
 
 export type PauseTeachRequest = {
@@ -2783,6 +2849,139 @@ export type GetMeResponses = {
 };
 
 export type GetMeResponse = GetMeResponses[keyof GetMeResponses];
+
+export type ListPasskeysData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/passkeys';
+};
+
+export type ListPasskeysResponses = {
+    200: Array<PasskeyInfo>;
+};
+
+export type ListPasskeysResponse = ListPasskeysResponses[keyof ListPasskeysResponses];
+
+export type StartPasskeyRegistrationData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/passkeys/registration';
+};
+
+export type StartPasskeyRegistrationErrors = {
+    /**
+     * Passkeys are off on this server
+     */
+    403: Problem;
+};
+
+export type StartPasskeyRegistrationError = StartPasskeyRegistrationErrors[keyof StartPasskeyRegistrationErrors];
+
+export type StartPasskeyRegistrationResponses = {
+    200: PasskeyRegistrationChallenge;
+};
+
+export type StartPasskeyRegistrationResponse = StartPasskeyRegistrationResponses[keyof StartPasskeyRegistrationResponses];
+
+export type FinishPasskeyRegistrationData = {
+    body: FinishPasskeyRegistration;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/passkeys/registration/finish';
+};
+
+export type FinishPasskeyRegistrationErrors = {
+    /**
+     * Expired, or the credential does not check out
+     */
+    400: Problem;
+    /**
+     * The passkey is already added
+     */
+    409: Problem;
+};
+
+export type FinishPasskeyRegistrationError = FinishPasskeyRegistrationErrors[keyof FinishPasskeyRegistrationErrors];
+
+export type FinishPasskeyRegistrationResponses = {
+    200: PasskeyInfo;
+};
+
+export type FinishPasskeyRegistrationResponse = FinishPasskeyRegistrationResponses[keyof FinishPasskeyRegistrationResponses];
+
+export type StartPasskeySignInData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/passkeys/sign-in';
+};
+
+export type StartPasskeySignInErrors = {
+    /**
+     * Passkeys are off on this server
+     */
+    403: Problem;
+};
+
+export type StartPasskeySignInError = StartPasskeySignInErrors[keyof StartPasskeySignInErrors];
+
+export type StartPasskeySignInResponses = {
+    200: PasskeySignInChallenge;
+};
+
+export type StartPasskeySignInResponse = StartPasskeySignInResponses[keyof StartPasskeySignInResponses];
+
+export type FinishPasskeySignInData = {
+    body: FinishPasskeySignIn;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/passkeys/sign-in/finish';
+};
+
+export type FinishPasskeySignInErrors = {
+    /**
+     * The request expired
+     */
+    400: Problem;
+    /**
+     * Unknown or invalid passkey
+     */
+    401: Problem;
+};
+
+export type FinishPasskeySignInError = FinishPasskeySignInErrors[keyof FinishPasskeySignInErrors];
+
+export type FinishPasskeySignInResponses = {
+    200: SessionResponse;
+};
+
+export type FinishPasskeySignInResponse = FinishPasskeySignInResponses[keyof FinishPasskeySignInResponses];
+
+export type DeletePasskeyData = {
+    body?: never;
+    path: {
+        /**
+         * Passkey id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/passkeys/{id}';
+};
+
+export type DeletePasskeyErrors = {
+    404: Problem;
+};
+
+export type DeletePasskeyError = DeletePasskeyErrors[keyof DeletePasskeyErrors];
+
+export type DeletePasskeyResponses = {
+    204: void;
+};
+
+export type DeletePasskeyResponse = DeletePasskeyResponses[keyof DeletePasskeyResponses];
 
 export type ListSessionsData = {
     body?: never;

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use tuttofare_server::agents::Supervisor;
 use tuttofare_server::app::{self, AppState};
+use tuttofare_server::auth::Passkeys;
 use tuttofare_server::auth::setup::SetupGate;
 use tuttofare_server::channels::Channels;
 use tuttofare_server::computers::{Computers, Providers};
@@ -113,6 +114,7 @@ async fn build(boat_sign_in: bool) -> TestApp {
     let router = app::router(AppState {
         db: db.clone(),
         config: Config::new(ORIGIN),
+        passkeys: Passkeys::new(ORIGIN),
         setup: SetupGate::with_token(SETUP_TOKEN.into()),
         cipher,
         secrets,
@@ -136,6 +138,12 @@ async fn build(boat_sign_in: bool) -> TestApp {
         space: String::new(),
         dir,
     };
+    set_up_first_admin(&mut app).await;
+    app
+}
+
+/// Completes setup as the first admin, keeping their session cookie and personal space.
+async fn set_up_first_admin(app: &mut TestApp) {
     let response = app
         .router
         .clone()
@@ -157,7 +165,6 @@ async fn build(boat_sign_in: bool) -> TestApp {
         .clone_into(&mut app.cookie);
     let (_, spaces) = app.call("GET", "/api/v1/spaces", None).await;
     spaces[0]["id"].as_str().unwrap().clone_into(&mut app.space);
-    app
 }
 
 /// A `docker` for one test: the fake, keeping its state in `state`.

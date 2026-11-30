@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 use tuttofare_server::agents::{Supervisor, subagents};
 use tuttofare_server::app::{self, AppState};
+use tuttofare_server::auth::Passkeys;
 use tuttofare_server::auth::setup::SetupGate;
 use tuttofare_server::channels::Channels;
 use tuttofare_server::computers::{Computers, Providers};
@@ -161,6 +162,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             tracing::info!(listen = %serve.listen, origin = %config.origin, "serving");
             let router = app::router(AppState {
                 db,
+                passkeys: Passkeys::new(&config.origin),
                 config,
                 setup,
                 cipher,

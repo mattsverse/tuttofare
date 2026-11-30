@@ -22,7 +22,9 @@ column.
 | `RUST_LOG` | | `info,tower_http=info,sqlx=warn` | |
 
 - **`TUTTOFARE_ORIGIN`**: the public URL people open in a browser. Writes from any other origin are
-  refused. An `https://` origin turns on secure cookies.
+  refused. An `https://` origin turns on secure cookies. Passkeys work only on a domain name
+  (`localhost` counts), not an IP address: use `http://localhost:8888` rather than
+  `http://127.0.0.1:8888` to try them locally.
 - **`TUTTOFARE_DATABASE_URL`**: `sqlite://path/to/file.db` (relative) or `sqlite:///abs/path.db`, or
   `postgres://user:password@host:5432/db`. See [Postgres](/docs/postgres).
 - **`TUTTOFARE_DATA_DIR`**: agents' files and history (`agents/<id>/`), the lock file and, unless set by

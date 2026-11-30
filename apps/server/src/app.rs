@@ -8,6 +8,7 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
 use crate::agents::Supervisor;
+use crate::auth::Passkeys;
 use crate::auth::setup::SetupGate;
 use crate::channels::Channels;
 use crate::computers::Computers;
@@ -24,6 +25,8 @@ pub struct AppState {
     pub db: Db,
     pub config: Config,
     pub setup: SetupGate,
+    /// WebAuthn for the origin, and passkey ceremonies in progress.
+    pub passkeys: Passkeys,
     pub cipher: Cipher,
     /// The spaces' secrets for agents, wherever each space keeps them.
     pub secrets: Secrets,
