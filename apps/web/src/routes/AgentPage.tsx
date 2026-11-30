@@ -11,17 +11,14 @@ import {
   stopAgentMutation,
 } from '@tuttofare/api'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { PanelRightIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { AgentChat } from '@/components/AgentChat'
 import { ComputerScreen } from '@/components/ComputerScreen'
 import { AgentPanel } from '@/components/AgentPanel'
-import { AgentAvatar } from '@/components/AgentAvatar'
-import { AgentStatusBadge } from '@/components/AgentStatusBadge'
-import { ParentCrumb, SubagentsTray, SubtaskBanner } from '@/components/Subagents'
-import { Button } from '@/components/ui/button'
+import { AgentHeader, PowerButton } from '@/components/AgentHeader'
+import { SubagentsTray, SubtaskBanner } from '@/components/Subagents'
 import { SpaceLink } from '@/components/SpaceLink'
 import { queryClient } from '@/lib/query'
 import { useSpaceId, useSpaceLink } from '@/lib/space'
@@ -94,47 +91,19 @@ function AgentView({ agent }: { agent: Agent }) {
     },
   })
   const path = { path: { id: agent.id } }
-  const power =
-    agent.desired_state === 'running' ? (
-      <Button variant="outline" size="sm" onClick={() => stop.mutate(path)} disabled={stop.isPending}>
-        {stop.isPending ? 'Stopping…' : 'Stop agent'}
-      </Button>
-    ) : (
-      <Button size="sm" onClick={() => start.mutate(path)} disabled={start.isPending}>
-        Start agent
-      </Button>
-    )
+  const running = agent.desired_state === 'running'
+  const power = (
+    <PowerButton
+      running={running}
+      pending={running ? stop.isPending : start.isPending}
+      onClick={() => (running ? stop.mutate(path) : start.mutate(path))}
+    />
+  )
 
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col">
-        <PageHeader>
-          <ParentCrumb agent={agent} />
-          <button
-            type="button"
-            onClick={() => setPanelOpen((open) => !open)}
-            className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-            title={agent.description || undefined}
-          >
-            <AgentAvatar avatar={agent.avatar} className="size-7" />
-            <h1 className="truncate font-semibold">{agent.name}</h1>
-            <span className="hidden truncate text-sm text-muted-foreground sm:inline">{agent.model}</span>
-            <AgentStatusBadge status={agent.status} className="shrink-0" />
-          </button>
-          <div className="flex shrink-0 gap-2">
-            {power}
-            <Button
-              variant={panelOpen ? 'secondary' : 'ghost'}
-              size="icon-sm"
-              onClick={() => setPanelOpen((open) => !open)}
-              aria-label={panelOpen ? 'Hide details' : 'Show details'}
-              aria-pressed={panelOpen}
-              title="Details and settings"
-            >
-              <PanelRightIcon />
-            </Button>
-          </div>
-        </PageHeader>
+        <AgentHeader agent={agent} power={power} panelOpen={panelOpen} onTogglePanel={() => setPanelOpen((open) => !open)} />
 
         {agent.status.last_error && agent.status.state !== 'running' && (
           <div role="alert" className="mx-4 mt-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">

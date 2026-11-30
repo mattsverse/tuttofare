@@ -76,7 +76,7 @@ export const getAgentOptions = (options: Options<GetAgentData>) => queryOptions<
 });
 
 /**
- * Changes an agent's name, description, avatar, model or instructions.
+ * Changes an agent's name, description, avatar, model, instructions or sub-agent settings.
  */
 export const updateAgentMutation = (options?: Partial<Options<UpdateAgentData>>): UseMutationOptions<UpdateAgentResponse, UpdateAgentError, Options<UpdateAgentData>> => {
     const mutationOptions: UseMutationOptions<UpdateAgentResponse, UpdateAgentError, Options<UpdateAgentData>> = {

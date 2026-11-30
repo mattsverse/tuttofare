@@ -19,10 +19,13 @@ export function AppLayout() {
   )
 }
 
-/** A page's top bar: the sidebar toggle, then the page's own title and actions. */
+/**
+ * A page's top bar: the sidebar toggle, then the page's own title and actions. It is the `header`
+ * container, so its contents can adapt to its width (the sidebar and side panels take room too).
+ */
 export function PageHeader({ children }: { children?: React.ReactNode }) {
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
+    <header className="@container/header flex h-14 shrink-0 items-center gap-3 border-b px-4">
       <SidebarTrigger className="-ml-1" />
       {children}
     </header>

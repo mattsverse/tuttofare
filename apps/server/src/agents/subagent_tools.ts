@@ -42,7 +42,7 @@ export default function tuttofareSubagents(pi: ExtensionAPI) {
     name: 'spawn_subagent',
     label: 'Start sub-agent',
     description:
-      'Start a sub-agent: a helper with its own conversation that works on one task in the background while you continue. It shares your working directory and computer, and uses your model, instructions and connectors unless you pick another model. This returns at once with its id; its report arrives later as a message headed "[sub-agent … finished: …]". The person can watch and join its conversation. A sub-agent that finished is deleted 10 minutes after its report unless you message it before then.',
+      'Start a sub-agent: a helper with its own conversation that works on one task in the background while you continue. It shares your working directory and computer, and uses your instructions and connectors. It runs on the model you pass, else the sub-agent model the person set for you, else yours. This returns at once with its id; its report arrives later as a message headed "[sub-agent … finished: …]". The person can watch and join its conversation. A sub-agent that finished is deleted 10 minutes after its report unless you message it before then.',
     promptGuidelines: [
       'Use spawn_subagent for self-contained work that would keep you busy for long, such as research, a long build or a broad search, or to do several independent things at once.',
       'Do simple or quick work yourself instead of starting a sub-agent.',
@@ -59,7 +59,7 @@ export default function tuttofareSubagents(pi: ExtensionAPI) {
       prompt: Type.String({ description: 'Its full instructions: everything it needs to know', minLength: 1 }),
       name: Type.Optional(Type.String({ description: 'A short name. Defaults to the task.', maxLength: 100 })),
       model: Type.Optional(
-        Type.String({ description: 'provider/model-id, such as a faster model for simple work. Defaults to yours.' }),
+        Type.String({ description: "provider/model-id, such as a faster model for simple work. Defaults to the person's sub-agent model, or yours." }),
       ),
     }),
   })

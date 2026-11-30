@@ -8,14 +8,14 @@ import { AgentChannels } from '@/components/AgentChannels'
 import { AgentConnectors } from '@/components/AgentConnectors'
 import { AgentSkills } from '@/components/AgentSkills'
 import { AgentFields } from '@/components/AgentFields'
-import { AgentModel } from '@/components/AgentModel'
+import { AgentModel, SubagentModel } from '@/components/AgentModel'
 import { readAgentFields } from '@/lib/agent-fields'
 import { AgentStatusBadge } from '@/components/AgentStatusBadge'
 import { Triggers } from '@/components/Triggers'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useMediaQuery } from '@/hooks/use-mobile'
 
 interface AgentPanelProps {
   agent: Agent
@@ -30,9 +30,15 @@ interface AgentPanelProps {
 }
 
 /** The agent's details, triggers, computer and settings: docked right of the chat, or a sheet on small screens. */
+/**
+ * Below 1024px the panel is a sheet over the page: docked beside the sidebar it would leave the
+ * conversation, header included, too narrow to use.
+ */
+const SHEET_QUERY = '(max-width: 1023px)'
+
 export function AgentPanel({ open, onOpenChange, ...props }: AgentPanelProps) {
-  const isMobile = useIsMobile()
-  if (isMobile) {
+  const asSheet = useMediaQuery(SHEET_QUERY)
+  if (asSheet) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent side="right" showCloseButton={false} className="w-full gap-0 p-0 sm:max-w-md">
@@ -57,8 +63,8 @@ function PanelBody({
   onOpenScreen,
   onClose,
 }: Omit<AgentPanelProps, 'open' | 'onOpenChange'> & { onClose: () => void }) {
-  const isMobile = useIsMobile()
-  const Title = isMobile ? SheetTitle : 'h2'
+  const asSheet = useMediaQuery(SHEET_QUERY)
+  const Title = asSheet ? SheetTitle : 'h2'
   return (
     <>
       <div className="flex h-14 shrink-0 items-center justify-end px-3">
@@ -88,6 +94,10 @@ function PanelBody({
           </p>
         ) : (
           <>
+            <section className="mt-8">
+              <SubagentModel agent={agent} onSaved={onSaved} />
+            </section>
+
             <section className="mt-8">
               <Triggers agentId={agent.id} />
             </section>

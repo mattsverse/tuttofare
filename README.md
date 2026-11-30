@@ -142,9 +142,13 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   `spawn_subagent` (task, prompt, optional name and model) creates an agent row with a `parent_id`
   and returns at once; `list_subagents`, `message_subagent` (`urgent` steers: pi reads it after the
   current step) and `stop_subagent` follow up. A sub-agent shares the working directory and computer
-  of the agent at the top of its tree, gets its parent's model, instructions, connectors and skills, and has
+  of the agent at the top of its tree, gets its parent's instructions, connectors and skills, and has
   only the computer tools and `message_parent`: no `ask_user` (questions go to the parent, which
-  orchestrates), no self-management, no messages to other agents. Each time it settles, its last
+  orchestrates), no self-management, no messages to other agents. Its model is the one
+  `spawn_subagent` names, else the parent's `subagent_model` (set in its settings; applies to later
+  spawns only), else the parent's own. An unavailable `subagent_model` falls back to the parent's
+  model: the spawn result carries a `warning`, and the sub-agent's first message is headed `[model
+  fallback: <warning>]`. Each time it settles, its last
   message is stored as `subtask.result` and delivered to the parent headed `[sub-agent "<name>"
   (<id>) finished: <task>]`. Sub-agents idle for 10 minutes stop; a message from the parent starts
   them again with their conversation. Done ones are deleted 10 minutes after their report unless

@@ -23,6 +23,12 @@ const LIMIT = 150
 interface ModelPickerProps {
   /** The form field that submits `provider/model`. */
   name: string
+  label?: string
+  /**
+   * Offers, first, a choice with this label that submits an empty value: no model of its own, such
+   * as "Same as parent". `defaultValue` is empty when it is picked.
+   */
+  emptyChoice?: { label: string; detail: string }
   defaultValue?: string
   /** Called with `provider/model` each time the person picks a model. */
   onPick?: (value: string) => void
@@ -30,7 +36,7 @@ interface ModelPickerProps {
 }
 
 /** A searchable list of every model of the connected providers, grouped by provider. */
-export function ModelPicker({ name, defaultValue, onPick, disabled = false }: ModelPickerProps) {
+export function ModelPicker({ name, label = 'Model', emptyChoice, defaultValue, onPick, disabled = false }: ModelPickerProps) {
   const providers = useQuery(listProvidersOptions(useSpacePath()))
   const inputId = useId()
   const [query, setQuery] = useState('')
@@ -53,11 +59,16 @@ export function ModelPicker({ name, defaultValue, onPick, disabled = false }: Mo
     () => all.filter((p) => p.connected || p.id === currentProviderId),
     [all, currentProviderId],
   )
-  const groups = useMemo(() => toGroups(usable), [usable])
+  const modelGroups = useMemo(() => toGroups(usable), [usable])
+  const empty = useMemo(() => (emptyChoice ? emptyItem(emptyChoice) : null), [emptyChoice])
+  const groups = useMemo(
+    () => (empty ? [{ value: '__empty', label: 'Default', items: [empty] }, ...modelGroups] : modelGroups),
+    [empty, modelGroups],
+  )
 
   // Until the person picks something, show the agent's current model.
   const initial = useMemo(() => {
-    if (!defaultValue) return null
+    if (!defaultValue) return empty
     const listed = groups.flatMap((group) => group.items).find((item) => item.value === defaultValue)
     if (listed) return listed
     const [providerId, ...rest] = defaultValue.split('/')
@@ -71,14 +82,14 @@ export function ModelPicker({ name, defaultValue, onPick, disabled = false }: Mo
       detail: '',
       custom: true,
     }
-  }, [defaultValue, groups, usable])
+  }, [defaultValue, empty, groups, usable])
   const value = touched ? selected : initial
 
   const custom = customItem(query, usable)
   const items = custom ? [{ value: '__custom', label: 'Not in the list', items: [custom] }, ...groups] : groups
   const matches = useMemo(
-    () => groups.reduce((count, group) => count + group.items.filter((item) => matchesQuery(item, query)).length, 0),
-    [groups, query],
+    () => modelGroups.reduce((count, group) => count + group.items.filter((item) => matchesQuery(item, query)).length, 0),
+    [modelGroups, query],
   )
 
   if (providers.isSuccess && usable.length === 0) {
@@ -102,7 +113,7 @@ export function ModelPicker({ name, defaultValue, onPick, disabled = false }: Mo
         if (onPick && !open && !event.currentTarget.contains(event.relatedTarget)) reset()
       }}
     >
-      <Label htmlFor={inputId}>Model</Label>
+      <Label htmlFor={inputId}>{label}</Label>
       <input type="hidden" name={name} value={value?.value ?? ''} />
       <Combobox<ModelItem>
         key={resets}
@@ -128,10 +139,11 @@ export function ModelPicker({ name, defaultValue, onPick, disabled = false }: Mo
           setQuery(text)
         }}
         filter={matchesQuery}
-        itemToStringLabel={(item) => `${item.providerName} · ${item.modelId}`}
+        itemToStringLabel={(item) => (item.value ? `${item.providerName} · ${item.modelId}` : item.label)}
         itemToStringValue={(item) => item.value}
         isItemEqualToValue={(item, other) => item.value === other.value}
-        limit={LIMIT}
+        // The empty choice does not count against the models shown.
+        limit={LIMIT + (empty && matchesQuery(empty, query) ? 1 : 0)}
         autoHighlight
       >
         <ComboboxInput
@@ -170,14 +182,21 @@ export function ModelPicker({ name, defaultValue, onPick, disabled = false }: Mo
         </ComboboxContent>
       </Combobox>
       <p className="text-xs text-muted-foreground">
-        {value ? (
+        {value?.value ? (
           <>
             Runs as <code>{value.value}</code>
           </>
+        ) : value ? (
+          value.detail
         ) : (
           'Search across all connected providers.'
         )}
       </p>
     </div>
   )
+}
+
+/** The choice that submits no model, listed first. */
+function emptyItem({ label, detail }: { label: string; detail: string }): ModelItem {
+  return { value: '', label, modelId: '', providerId: '', providerName: '', detail }
 }

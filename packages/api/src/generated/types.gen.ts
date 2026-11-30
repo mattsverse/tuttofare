@@ -45,6 +45,11 @@ export type Agent = {
      * What the agent's process is doing right now.
      */
     status: AgentStatus;
+    /**
+     * The model its sub-agents start on when it names none, `provider/model-id`. `null`: its own
+     * model. If it is unavailable when a sub-agent starts, the sub-agent gets the agent's model.
+     */
+    subagent_model?: string | null;
     subtask?: Subtask | null;
     updated_at: number;
 };
@@ -1354,6 +1359,11 @@ export type UpdateAgentRequest = {
     max_subagents?: number | null;
     model?: string | null;
     name?: string | null;
+    /**
+     * The model its sub-agents start on, `provider/model-id`; an empty string uses the agent's
+     * own. Applies to sub-agents started afterwards; it restarts nothing.
+     */
+    subagent_model?: string | null;
 };
 
 /**

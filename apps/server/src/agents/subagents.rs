@@ -264,14 +264,7 @@ pub async fn spawn(
     let prompt = check_message(&params.prompt)?.to_owned();
     check_room(agents, parent).await?;
     let db = agents.db();
-    let model = match params.model {
-        Some(model) => {
-            let model = super::validate_model(&model)?;
-            crate::providers::check_model(agents.secrets(), db, &parent.space_id, &model).await?;
-            model
-        }
-        None => parent.model.clone(),
-    };
+    let (model, warning) = pick_model(agents, parent, params.model).await?;
     let name = match params.name.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => super::validate_name(name)?,
         _ => task.chars().take(60).collect(),
@@ -286,12 +279,18 @@ pub async fn spawn(
         model,
         instructions: parent.instructions.clone(),
         max_subagents: super::DEFAULT_MAX_SUBAGENTS,
+        subagent_model: None,
     };
     let child = super::create_subagent(db, &parent.space_id, fields, &parent.id, task).await?;
     crate::connectors::copy_agent_connectors(db, &parent.id, &child.id).await?;
     crate::skills::copy_agent_skills(db, &parent.id, &child.id).await?;
     agents.start(&child.id).await;
 
+    // The warning heads its first message, so whoever opens its conversation sees it.
+    let prompt = match &warning {
+        Some(warning) => format!("{MODEL_FALLBACK_HEADER}{warning}]\n{prompt}"),
+        None => prompt,
+    };
     // Waiting for pi to start would hold up the parent's tool call; the outcome is reported.
     let (supervisor, child_id) = (agents.clone(), child.id.clone());
     tokio::spawn(async move {
@@ -306,13 +305,58 @@ pub async fn spawn(
         }
     });
 
-    Ok(json!({
+    let result = json!({
         "id": child.id,
         "name": child.name,
         "task": task,
+        "model": child.model,
         "state": TaskState::Working,
+        "warning": warning,
         "note": "It works on its own. Its report arrives as a message when it finishes; keep working meanwhile.",
-    }))
+    });
+    Ok(result)
+}
+
+/// Heads a sub-agent's first message when it could not start on the sub-agent model the person
+/// set, followed by why and `]`. The web app reads it back (`apps/web/src/lib/subagents.ts`).
+const MODEL_FALLBACK_HEADER: &str = "[model fallback: ";
+
+/// The model a new sub-agent starts on: the one the parent asked for, else the sub-agent model the
+/// person set for the parent, else the parent's own. An unavailable sub-agent model falls back to
+/// the parent's, with a warning saying so; an unavailable model the parent asked for is refused.
+async fn pick_model(
+    agents: &Supervisor,
+    parent: &AgentRecord,
+    asked: Option<String>,
+) -> ApiResult<(String, Option<String>)> {
+    let (secrets, db, space_id) = (agents.secrets(), agents.db(), parent.space_id.as_str());
+    if let Some(model) = asked {
+        let model = super::validate_model(&model)?;
+        crate::providers::check_model(secrets, db, space_id, &model).await?;
+        return Ok((model, None));
+    }
+    let Some(preferred) = &parent.subagent_model else {
+        return Ok((parent.model.clone(), None));
+    };
+    // Unlike an agent a person starts, which shows why it cannot start, a sub-agent should run.
+    let available = match crate::providers::check_model(secrets, db, space_id, preferred).await {
+        Ok(()) => crate::providers::check_key(secrets, db, space_id, preferred).await,
+        missing => missing,
+    };
+    match available {
+        Ok(()) => Ok((preferred.clone(), None)),
+        Err(ApiError::BadRequest(_, reason)) => {
+            let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
+            Ok((
+                parent.model.clone(),
+                Some(format!(
+                    "The sub-agent model {preferred} is unavailable ({reason}), so it runs on {} instead.",
+                    parent.model
+                )),
+            ))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The parent's sub-agents as the parent sees them.

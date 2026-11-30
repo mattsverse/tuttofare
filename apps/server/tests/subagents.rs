@@ -379,3 +379,156 @@ async fn finished_subagents_are_cleaned_up() {
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn the_sub_agent_model_setting_picks_their_model() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let agent_path = format!("/api/v1/agents/{parent}");
+    let patch =
+        |model: &str| app.call("PATCH", &agent_path, Some(json!({"subagent_model": model})));
+    // Room for every sub-agent below at once.
+    let (status, _) = app
+        .call("PATCH", &agent_path, Some(json!({"max_subagents": 10})))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    app.wait_for(&parent, is_state("running")).await;
+    let model_of = |spawned: &Value| spawned["result"]["model"].as_str().unwrap().to_owned();
+
+    // Same as the parent by default.
+    let (_, fetched) = app
+        .call("GET", &format!("/api/v1/agents/{parent}"), None)
+        .await;
+    assert!(fetched["subagent_model"].is_null(), "{fetched}");
+    let spawned = spawn(&app, &parent, "Default", "go").await;
+    assert_eq!(model_of(&spawned), "anthropic/claude-sonnet-5-5");
+    assert!(spawned["result"]["warning"].is_null(), "{spawned}");
+
+    // A sub-agent at work ("slow" keeps it busy) when the setting changes.
+    let working = spawn(&app, &parent, "Working", "slow").await;
+    let working = working["result"]["id"].as_str().unwrap().to_owned();
+    app.wait_for(&working, |status| status["busy"] == true)
+        .await;
+
+    // Only models of connected providers can be set, and setting one restarts nothing.
+    let (status, refused) = patch("openai/gpt-5").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["code"], "provider_not_connected");
+    app.put_secret("OPENAI_API_KEY", "sk-test").await;
+    let (status, saved) = patch("openai/gpt-5").await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["subagent_model"], "openai/gpt-5");
+    assert_eq!(saved["model"], "anthropic/claude-sonnet-5-5");
+    let (_, kept) = app
+        .call("GET", &format!("/api/v1/agents/{working}"), None)
+        .await;
+    assert_eq!(kept["status"]["busy"], true, "{kept}");
+    assert_eq!(kept["model"], "anthropic/claude-sonnet-5-5");
+
+    // Sub-agents started afterwards use it, unless the parent names a model.
+    let spawned = spawn(&app, &parent, "Set", "go").await;
+    assert_eq!(model_of(&spawned), "openai/gpt-5");
+    let asked = tool(
+        &app,
+        &parent,
+        json!({"tool": "spawn_subagent", "params": {"task": "Asked", "prompt": "go", "model": "anthropic/claude-haiku-5-5"}}),
+    )
+    .await;
+    assert_eq!(model_of(&asked), "anthropic/claude-haiku-5-5");
+
+    // An unavailable one falls back to the parent's model, with a warning for the parent and in
+    // the sub-agent's conversation.
+    let (status, _) = app
+        .call("DELETE", &app.s("/secrets/OPENAI_API_KEY"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let spawned = spawn(&app, &parent, "Fallback", "go").await;
+    assert_eq!(spawned["ok"], true, "{spawned}");
+    assert_eq!(model_of(&spawned), "anthropic/claude-sonnet-5-5");
+    let warning = spawned["result"]["warning"].as_str().unwrap();
+    assert!(warning.contains("openai/gpt-5 is unavailable"), "{warning}");
+    let child = spawned["result"]["id"].as_str().unwrap();
+    let prompts = app.wait_for_prompts(child, 1).await;
+    assert_eq!(
+        prompt_text(&prompts[0]),
+        format!("[model fallback: {warning}]\ngo")
+    );
+
+    // So does a key that no longer decrypts (the server key changed).
+    app.put_secret("OPENAI_API_KEY", "sk-test").await;
+    sqlx::query("UPDATE secrets SET ciphertext = $1 WHERE name = $2")
+        .bind("not-a-ciphertext")
+        .bind("OPENAI_API_KEY")
+        .execute(app.db.pool())
+        .await
+        .unwrap();
+    let spawned = spawn(&app, &parent, "Unreadable", "go").await;
+    assert_eq!(
+        model_of(&spawned),
+        "anthropic/claude-sonnet-5-5",
+        "{spawned}"
+    );
+    assert!(spawned["result"]["warning"].is_string(), "{spawned}");
+
+    // An empty string goes back to the parent's model.
+    let (_, saved) = patch("").await;
+    assert!(saved["subagent_model"].is_null(), "{saved}");
+}
+
+#[tokio::test]
+async fn a_sub_agent_model_without_its_key_falls_back() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    app.put_secret("BOX_API_KEY", "sk-box").await;
+    let (status, created) = app
+        .call(
+            "POST",
+            &app.s("/custom-providers"),
+            Some(json!({"name": "Box", "slug": "box", "base_url": "http://x/v1", "api_key_secret": "BOX_API_KEY", "models": ["m"]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, saved) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/agents/{parent}"),
+            Some(json!({"subagent_model": "box/m"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // A key that no longer decrypts (the server key changed) is as good as missing.
+    sqlx::query("UPDATE secrets SET ciphertext = $1 WHERE name = $2")
+        .bind("not-a-ciphertext")
+        .bind("BOX_API_KEY")
+        .execute(app.db.pool())
+        .await
+        .unwrap();
+    let spawned = spawn(&app, &parent, "Unreadable", "go").await;
+    assert_eq!(
+        spawned["result"]["model"], "anthropic/claude-sonnet-5-5",
+        "{spawned}"
+    );
+    assert!(spawned["result"]["warning"].is_string(), "{spawned}");
+
+    // Without the key, box/m cannot start: the sub-agent gets the parent's model instead.
+    let (status, _) = app
+        .call("DELETE", &app.s("/secrets/BOX_API_KEY"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let spawned = spawn(&app, &parent, "Keyless", "go").await;
+    assert_eq!(
+        spawned["result"]["model"], "anthropic/claude-sonnet-5-5",
+        "{spawned}"
+    );
+    let warning = spawned["result"]["warning"].as_str().unwrap();
+    assert!(warning.contains("no secret BOX_API_KEY"), "{warning}");
+    let child = spawned["result"]["id"].as_str().unwrap();
+    let prompts = app.wait_for_prompts(child, 1).await;
+    assert_eq!(
+        prompt_text(&prompts[0]),
+        format!("[model fallback: {warning}]\ngo")
+    );
+}

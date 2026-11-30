@@ -196,7 +196,8 @@ export function ParentCrumb({ agent }: { agent: Agent }) {
         className="flex min-w-0 items-center gap-1.5 rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {parent.data && <AgentAvatar avatar={parent.data.avatar} className="size-5 shrink-0" />}
-        <span className="truncate">{parent.data?.name ?? 'Parent'}</span>
+        {/* A header narrower than 48rem keeps the avatar only: the room goes to this agent's name and model. */}
+        <span className={cn('truncate', parent.data && '@max-3xl/header:sr-only')}>{parent.data?.name ?? 'Parent'}</span>
       </SpaceLink>
       <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
     </nav>
@@ -222,24 +223,9 @@ export function SubtaskBanner({ agent }: { agent: Agent }) {
 
 /** A message between an agent and a sub-agent, shown in place of a message from the person. */
 export function SubagentNoteCard({ note }: { note: SubagentNote }) {
-  const failed = note.kind === 'report' && note.outcome === 'failed'
+  const failed = (note.kind === 'report' && note.outcome === 'failed') || note.kind === 'model-fallback'
   const [open, setOpen] = useState(true)
-  const title =
-    note.kind === 'report' ? (
-      <>
-        <SenderLink note={note} /> {failed ? 'failed' : 'finished'}
-        <span className="text-muted-foreground">: {note.task}</span>
-      </>
-    ) : note.kind === 'from-subagent' ? (
-      <>
-        Message from sub-agent <SenderLink note={note} />
-      </>
-    ) : (
-      <>
-        Message from <span className="font-medium text-foreground">{note.name}</span>, which started this agent
-      </>
-    )
-  const Icon = note.kind === 'report' ? (failed ? TriangleAlertIcon : CheckIcon) : MessageCircleIcon
+  const Icon = failed ? TriangleAlertIcon : note.kind === 'report' ? CheckIcon : MessageCircleIcon
   return (
     <Collapsible
       open={open}
@@ -251,7 +237,9 @@ export function SubagentNoteCard({ note }: { note: SubagentNote }) {
     >
       <div className="flex items-start gap-2 px-3 py-2">
         <Icon className={cn('mt-0.5 size-4 shrink-0 text-muted-foreground', failed && 'text-destructive')} />
-        <p className="min-w-0 flex-1">{title}</p>
+        <p className="min-w-0 flex-1">
+          <NoteTitle note={note} />
+        </p>
         <CollapsibleTrigger
           className="group shrink-0 cursor-pointer rounded text-muted-foreground hover:text-foreground"
           aria-label={open ? 'Collapse' : 'Expand'}
@@ -264,6 +252,32 @@ export function SubagentNoteCard({ note }: { note: SubagentNote }) {
       </CollapsibleContent>
     </Collapsible>
   )
+}
+
+function NoteTitle({ note }: { note: SubagentNote }) {
+  switch (note.kind) {
+    case 'report':
+      return (
+        <>
+          <SenderLink note={note} /> {note.outcome}
+          <span className="text-muted-foreground">: {note.task}</span>
+        </>
+      )
+    case 'model-fallback':
+      return <span className="text-destructive">{note.warning}</span>
+    case 'from-subagent':
+      return (
+        <>
+          Message from sub-agent <SenderLink note={note} />
+        </>
+      )
+    default:
+      return (
+        <>
+          Message from <span className="font-medium text-foreground">{note.name}</span>, which started this agent
+        </>
+      )
+  }
 }
 
 function SenderLink({ note }: { note: Extract<SubagentNote, { id: string }> }) {
