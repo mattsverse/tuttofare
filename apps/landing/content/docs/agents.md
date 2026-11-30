@@ -40,7 +40,8 @@ Besides pi's own tools (files, shell and search in its working directory), each 
 | Tool | What it does |
 | --- | --- |
 | `get_profile`, `set_description`, `set_avatar` | Read and update its own profile. |
-| `list_triggers`, `create_schedule`, `update_schedule`, `delete_schedule` | Manage its own schedules. Webhooks stay yours to change. |
+| `list_triggers`; `create_`, `update_` and `delete_` `schedule`, `watch` and `webhook` | Propose changes to its own [triggers](/docs/triggers). An owner approves each one first. |
+| `list_approvals`, `withdraw_approval` | See its requests and what became of them, or take one back. |
 | `list_agents`, `send_message` | See the other agents of its space and message them. |
 | `spawn_subagent`, `list_subagents`, `message_subagent`, `stop_subagent` | Run helpers. |
 | `ask_user` | Ask a person. |

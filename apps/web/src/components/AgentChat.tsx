@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { AgentApprovals, useRevealedUrls } from '@/components/AgentApprovals'
 import { AgentAvatar } from '@/components/AgentAvatar'
 import { ApprovalQuestion } from '@/components/ApprovalQuestion'
 import { Markdown } from '@/components/Markdown'
@@ -108,6 +109,7 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
   // A run shows its own progress, so it replaces the "Working…" line.
   const runWorking = working && items.at(-1)?.kind === 'run'
   const holding = useHoldUnparsedHistory(agent.id, chat.messages, agent.status.busy)
+  const revealedUrls = useRevealedUrls()
   const empty = chat.messages.length === 0 && questions.length === 0 && agent.status.skill_drafts.length === 0 && !working
 
   return (
@@ -127,6 +129,10 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
           <p className="text-sm text-muted-foreground">
             {running ? 'No messages yet. Say hello.' : 'Start the agent to see and continue its conversation.'}
           </p>
+          {/* Its requests wait however long it takes, stopped or not, without a conversation to show. */}
+          <div className="mt-4 grid w-full gap-3 text-left">
+            <AgentApprovals agent={agent} revealed={revealedUrls} />
+          </div>
         </div>
       ) : (
         <MessageScrollerProvider defaultScrollPosition="end">
@@ -166,6 +172,7 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
                   ) : null,
                 )}
                 <SkillDrafts agent={agent} onSend={(text) => void chat.sendMessage(text)} />
+                <AgentApprovals agent={agent} revealed={revealedUrls} />
                 {working && !runWorking && (
                   <MessageScrollerItem>
                     <Marker role="status">

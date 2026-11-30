@@ -1054,6 +1054,7 @@ impl Supervisor {
     /// When the agents cannot be read from the database.
     pub async fn resume_all(&self) -> Result<usize, ApiError> {
         let ids = super::running_ids(&self.inner.db).await?;
+        crate::approvals::release_claims(&self.inner.db).await?;
         for id in &ids {
             self.start(id).await;
         }
@@ -1091,6 +1092,34 @@ impl Supervisor {
                 }),
         )
     }
+}
+
+/// Marks the agent running once its process is up, and delivers in the background the decisions
+/// on its requests it has not heard yet, such as those made while it was stopped or restarting.
+/// `history` is the conversation the process (up since `up_at`) resumed, which tells which of
+/// those queued in the process before it was read.
+fn now_running(
+    inner: &Arc<Inner>,
+    handle: &Handle,
+    id: &str,
+    (up_at, history): (i64, Option<Vec<Value>>),
+) {
+    handle.update(|status| {
+        status.state = RunState::Running;
+        status.last_error = None;
+    });
+    let agents = Supervisor {
+        inner: Arc::clone(inner),
+    };
+    let id = id.to_owned();
+    tokio::spawn(async move {
+        if let Err(error) =
+            crate::approvals::confirm_queued(agents.db(), &id, up_at, history.as_deref()).await
+        {
+            tracing::warn!(agent = %id, %error, "could not confirm queued approval decisions");
+        }
+        crate::approvals::deliver_notices(&agents, &id).await;
+    });
 }
 
 async fn supervise(
@@ -1150,6 +1179,7 @@ async fn supervise(
                     }
                     continue;
                 }
+                let up_at = now_millis();
                 *lock(&handle.process) = Some(Arc::clone(&pi));
                 if handle.reload.swap(false, Ordering::SeqCst) {
                     reload(&pi, &id).await;
@@ -1157,13 +1187,11 @@ async fn supervise(
                 // Show watchers the conversation the fresh process resumed. Before the status
                 // says running, so a client that waits for that and then connects gets one
                 // snapshot (its own), not two.
-                if let Some(history) = history(&pi).await {
-                    handle.emit(|chat| vec![chat.snapshot(&history)]);
+                let resumed = history(&pi).await;
+                if let Some(history) = &resumed {
+                    handle.emit(|chat| vec![chat.snapshot(history)]);
                 }
-                handle.update(|status| {
-                    status.state = RunState::Running;
-                    status.last_error = None;
-                });
+                now_running(&inner, &handle, &id, (up_at, resumed));
                 let started = Instant::now();
                 let stop_requested = watch(&inner, &handle, &pi, &mut stop).await;
                 // Nobody waits for the takeovers this process asked for any more.
@@ -1360,6 +1388,31 @@ async fn follow_control(
     }
 }
 
+/// Counts the queued approval decision in `message`, a user message pi just took in, as delivered:
+/// now, before a compaction can drop it from the history.
+fn confirm_read_later(inner: &Arc<Inner>, id: &str, message: &Value) {
+    if !message.to_string().contains("[approval ") {
+        return;
+    }
+    let (db, id, message) = (inner.db.clone(), id.to_owned(), message.clone());
+    tokio::spawn(async move {
+        if let Err(error) = crate::approvals::confirm_read(&db, &id, &[message]).await {
+            tracing::warn!(agent = %id, %error, "could not confirm a read approval decision");
+        }
+    });
+}
+
+/// What follows a settled run, with the conversation then: queued approval decisions it read count
+/// as delivered, and a sub-agent reports its work.
+async fn after_settle(agents: Supervisor, id: String, history: Option<Vec<Value>>) {
+    if let Some(history) = &history
+        && let Err(error) = crate::approvals::confirm_read(agents.db(), &id, history).await
+    {
+        tracing::warn!(agent = %id, %error, "could not confirm read approval decisions");
+    }
+    subagents::settled(agents, id, history).await;
+}
+
 /// Forwards events until pi exits (false) or a stop is requested (true).
 async fn watch(
     inner: &Arc<Inner>,
@@ -1389,7 +1442,7 @@ async fn watch(
                         }
                     }
                     let agents = Supervisor { inner: Arc::clone(inner) };
-                    tokio::spawn(subagents::settled(agents, handle.id.clone(), history));
+                    tokio::spawn(after_settle(agents, handle.id.clone(), history));
                 }
                 Ok(event) => {
                     if event.kind() == "message_end" {
@@ -1398,6 +1451,9 @@ async fn watch(
                         let stamp = message.and_then(|m| m.get("timestamp")).and_then(Value::as_i64);
                         if let (Some(role), Some(stamp)) = (role, stamp) {
                             last_message = Some((role.to_owned(), stamp));
+                        }
+                        if role == Some("user") && let Some(message) = message {
+                            confirm_read_later(inner, &handle.id, message);
                         }
                     }
                     match ToolCall::from_pi(&event.0) {

@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod app;
+pub mod approvals;
 pub mod auth;
 pub mod channels;
 pub mod computers;

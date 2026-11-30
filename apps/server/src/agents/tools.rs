@@ -20,8 +20,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::skills::{self, Author, SkillFields};
 use crate::time::now_millis;
 use crate::triggers::{
-    self, CreateTriggerRequest, Delivery, Scheduler, Trigger, TriggerKind, UpdateTriggerRequest,
-    Watch, WatchSource,
+    self, CreateTriggerRequest, Delivery, Trigger, TriggerKind, UpdateTriggerRequest, Watch,
+    WatchSource,
 };
 
 /// The pi extension that registers the tools. Written to the agent's extensions on every start.
@@ -96,6 +96,24 @@ enum Call {
         enabled: Option<bool>,
     },
     DeleteWatch {
+        id: String,
+    },
+    CreateWebhook {
+        name: String,
+        message: Option<String>,
+        enabled: Option<bool>,
+    },
+    UpdateWebhook {
+        id: String,
+        name: Option<String>,
+        message: Option<String>,
+        enabled: Option<bool>,
+    },
+    DeleteWebhook {
+        id: String,
+    },
+    ListApprovals {},
+    WithdrawApproval {
         id: String,
     },
     ComputerRun {
@@ -404,7 +422,7 @@ async fn dispatch(
     run: u64,
     call: Call,
 ) -> ApiResult<Value> {
-    let (db, scheduler, computers) = (agents.db(), agents.scheduler(), agents.computers());
+    let db = agents.db();
     let agent = super::get(db, agent_id)
         .await?
         .ok_or_else(|| ApiError::internal("the agent no longer exists"))?;
@@ -436,45 +454,24 @@ async fn dispatch(
             Ok(profile(&agent.description, &avatar))
         }
         Call::ListTriggers {} => Ok(json!(triggers::list_for_agent(db, agent_id).await?)),
-        Call::CreateSchedule {
-            name,
-            message,
-            schedule,
-            timezone,
-            enabled,
-        } => {
-            let request = CreateTriggerRequest {
-                name,
-                kind: TriggerKind::Schedule,
-                message,
-                schedule: Some(schedule),
-                timezone,
-                watch: None,
-                enabled: enabled.unwrap_or(true),
-            };
-            let (trigger, _) = triggers::create(db, agent_id, request).await?;
-            scheduler.poke();
-            Ok(json!(trigger))
-        }
-        Call::UpdateSchedule { id, changes } => {
-            let mut trigger = own_trigger(db, agent_id, &id, TriggerKind::Schedule).await?;
-            triggers::change(db, &mut trigger, changes).await?;
-            scheduler.poke();
-            Ok(json!(trigger))
-        }
-        Call::DeleteSchedule { id } => {
-            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Schedule).await?;
-            triggers::delete(db, &trigger.id).await?;
-            scheduler.poke();
-            Ok(json!({"deleted": trigger.id}))
-        }
-        call @ (Call::CreateWatch { .. } | Call::UpdateWatch { .. } | Call::DeleteWatch { .. }) => {
-            dispatch_watch(db, scheduler, computers, agent_id, call).await
+        call @ (Call::CreateSchedule { .. }
+        | Call::UpdateSchedule { .. }
+        | Call::DeleteSchedule { .. }
+        | Call::CreateWatch { .. }
+        | Call::UpdateWatch { .. }
+        | Call::DeleteWatch { .. }
+        | Call::CreateWebhook { .. }
+        | Call::UpdateWebhook { .. }
+        | Call::DeleteWebhook { .. }) => dispatch_trigger(agents, &agent, call).await,
+        Call::ListApprovals {} => Ok(json!(crate::approvals::list_for_agent(db, agent_id).await?)),
+        Call::WithdrawApproval { id } => {
+            let approval = crate::approvals::withdraw(db, agent_id, &id).await?;
+            Ok(json!({"withdrawn": approval.id}))
         }
         call @ (Call::ComputerRun { .. }
         | Call::ComputerReadFile { .. }
         | Call::ComputerWriteFile { .. }
-        | Call::ComputerSleep {}) => dispatch_computer(computers, computer_id, call).await,
+        | Call::ComputerSleep {}) => dispatch_computer(agents.computers(), computer_id, call).await,
         Call::Screen { action, args } => {
             screen(agents, &agent, computer_id, run, &action, args).await
         }
@@ -1011,15 +1008,93 @@ async fn send_message(
     Ok(json!({"to": recipient.id, "name": recipient.name, "outcome": outcome}))
 }
 
-/// The watch tools. Called only with [`Call::CreateWatch`], [`Call::UpdateWatch`] and
-/// [`Call::DeleteWatch`].
-async fn dispatch_watch(
-    db: &Db,
-    scheduler: &Scheduler,
-    computers: &Computers,
-    agent_id: &str,
+/// The trigger tools. None saves anything: each asks an owner of the space to approve the change
+/// (`triggers::approval`) and answers at once that it is pending.
+async fn dispatch_trigger(
+    agents: &Supervisor,
+    agent: &AgentRecord,
     call: Call,
 ) -> ApiResult<Value> {
+    use triggers::approval::{propose_create, propose_delete, propose_update};
+    let (db, agent_id) = (agents.db(), agent.id.as_str());
+    let create =
+        |name, kind, message: Option<String>, enabled: Option<bool>| CreateTriggerRequest {
+            name,
+            kind,
+            message: message.unwrap_or_default(),
+            schedule: None,
+            timezone: None,
+            watch: None,
+            enabled: enabled.unwrap_or(true),
+        };
+    match call {
+        Call::CreateSchedule {
+            name,
+            message,
+            schedule,
+            timezone,
+            enabled,
+        } => {
+            let request = CreateTriggerRequest {
+                schedule: Some(schedule),
+                timezone,
+                ..create(name, TriggerKind::Schedule, Some(message), enabled)
+            };
+            propose_create(agents, agent, request).await
+        }
+        Call::UpdateSchedule { id, changes } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Schedule).await?;
+            let changes = UpdateTriggerRequest {
+                watch: None,
+                ..changes
+            };
+            propose_update(agents, agent, trigger, changes).await
+        }
+        call @ (Call::CreateWatch { .. } | Call::UpdateWatch { .. }) => {
+            propose_watch(agents, agent, call).await
+        }
+        Call::CreateWebhook {
+            name,
+            message,
+            enabled,
+        } => {
+            let request = create(name, TriggerKind::Webhook, message, enabled);
+            propose_create(agents, agent, request).await
+        }
+        Call::UpdateWebhook {
+            id,
+            name,
+            message,
+            enabled,
+        } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Webhook).await?;
+            let changes = UpdateTriggerRequest {
+                name,
+                message,
+                enabled,
+                ..UpdateTriggerRequest::default()
+            };
+            propose_update(agents, agent, trigger, changes).await
+        }
+        Call::DeleteSchedule { id } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Schedule).await?;
+            propose_delete(agents, agent, trigger).await
+        }
+        Call::DeleteWatch { id } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Watch).await?;
+            propose_delete(agents, agent, trigger).await
+        }
+        Call::DeleteWebhook { id } => {
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Webhook).await?;
+            propose_delete(agents, agent, trigger).await
+        }
+        _ => Err(ApiError::internal("not a trigger tool")),
+    }
+}
+
+/// [`Call::CreateWatch`] and [`Call::UpdateWatch`], proposed like the other trigger tools.
+async fn propose_watch(agents: &Supervisor, agent: &AgentRecord, call: Call) -> ApiResult<Value> {
+    let (db, computers, agent_id) = (agents.db(), agents.computers(), agent.id.as_str());
     match call {
         Call::CreateWatch {
             name,
@@ -1037,9 +1112,7 @@ async fn dispatch_watch(
                 watch: Some(watch),
                 enabled: enabled.unwrap_or(true),
             };
-            let (trigger, _) = triggers::create(db, agent_id, request).await?;
-            scheduler.poke();
-            Ok(json!(trigger))
+            triggers::approval::propose_create(agents, agent, request).await
         }
         Call::UpdateWatch {
             id,
@@ -1048,7 +1121,7 @@ async fn dispatch_watch(
             watch,
             enabled,
         } => {
-            let mut trigger = own_trigger(db, agent_id, &id, TriggerKind::Watch).await?;
+            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Watch).await?;
             let watch = if watch.is_empty() {
                 None
             } else {
@@ -1057,27 +1130,17 @@ async fn dispatch_watch(
             let changes = UpdateTriggerRequest {
                 name,
                 message,
-                schedule: None,
-                timezone: None,
                 watch,
                 enabled,
+                ..UpdateTriggerRequest::default()
             };
-            triggers::change(db, &mut trigger, changes).await?;
-            scheduler.poke();
-            Ok(json!(trigger))
-        }
-        Call::DeleteWatch { id } => {
-            let trigger = own_trigger(db, agent_id, &id, TriggerKind::Watch).await?;
-            triggers::delete(db, &trigger.id).await?;
-            scheduler.poke();
-            Ok(json!({"deleted": trigger.id}))
+            triggers::approval::propose_update(agents, agent, trigger, changes).await
         }
         _ => Err(ApiError::internal("not a watch tool")),
     }
 }
 
-/// The agent's own trigger of `kind`. Webhooks belong to the person: their URLs are wired into
-/// other services, so the agent may list them but not change them.
+/// The agent's own trigger of `kind`.
 async fn own_trigger(db: &Db, agent_id: &str, id: &str, kind: TriggerKind) -> ApiResult<Trigger> {
     let trigger = triggers::get(db, id)
         .await?
@@ -1086,7 +1149,7 @@ async fn own_trigger(db: &Db, agent_id: &str, id: &str, kind: TriggerKind) -> Ap
     let refusal = match (trigger.kind, kind) {
         (actual, wanted) if actual == wanted => return Ok(trigger),
         (TriggerKind::Webhook, _) => {
-            "That trigger is a webhook. Only the person can change webhooks."
+            "That trigger is a webhook: use update_webhook or delete_webhook."
         }
         (TriggerKind::Watch, _) => "That trigger is a watch: use update_watch or delete_watch.",
         (TriggerKind::Schedule, _) => {

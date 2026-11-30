@@ -5,7 +5,8 @@
 # busy until it is stopped. "describe" and "schedule" call Tuttofare's agent tools,
 # which arrive as an editor dialog the server answers itself; answers are logged to $HOME/answers.
 # "save-skill" calls save_skill the same way. Extension commands ("/…") are logged to
-# $HOME/commands and handled without a run, as pi does.
+# $HOME/commands and handled without a run, as pi does. A prompt starting "compact" is left out of
+# get_messages afterwards, as if a compaction had dropped it.
 #
 # get_messages returns a fixed user message, then fake pi's last prompt and reply when it has one.
 #
@@ -66,6 +67,8 @@ while IFS= read -r line; do
       printf '{"type":"message_end","message":{"role":"assistant"}}\n'
       last="echo: $message"
       lastprompt="$message"
+      # "compact …" is forgotten by the time the run settles, as a compaction would.
+      case "$message" in compact*) last=""; lastprompt="" ;; esac
       printf '{"type":"agent_settled","aborted":false}\n'
       ;;
     get_state)

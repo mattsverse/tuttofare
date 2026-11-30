@@ -27,7 +27,7 @@ A schedule is a 5-field cron expression in an IANA time zone (UTC by default):
 > numbers would be read wrong.
 
 Each due run fires once. Runs missed while the server was down fire once on start, then the schedule
-continues from the current time. Agents can create and change their own schedules.
+continues from the current time.
 
 ## Webhooks
 
@@ -59,6 +59,21 @@ the result changes:
 The first check records a baseline; later checks deliver the message with what changed. For JSON results,
 `fields` limits the comparison to the keys you name (such as `id` and `modifiedTime`). `files` and `command`
 watches need the agent to have a computer.
+
+## Changes agents ask for
+
+Agents can propose schedules, watches and webhooks of their own, and changes to them, but nothing is saved
+until an owner of the space approves it:
+
+- The request appears as a card in the agent's chat with the whole trigger, or what it was and what it would
+  be for a change. Pausing or resuming one counts as a change.
+- **Approve** saves it. For a new webhook, the URL is shown to you once; the agent never gets it.
+- **Reject** saves nothing. Add a reason if you like: the agent is told either way, and should not ask for
+  the same change again unless you ask it to.
+- Requests wait as long as it takes. A newer request about the same trigger replaces the pending one, and
+  the agent can withdraw its own. If someone changes the trigger meanwhile, approving fails and changes
+  nothing, and the agent can ask again.
+- Members see the requests; only owners decide. Changes you make yourself in the panel need no approval.
 
 ## Running one by hand
 

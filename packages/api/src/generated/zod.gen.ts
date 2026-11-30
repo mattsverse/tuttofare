@@ -28,6 +28,64 @@ export const zAnswerInputRequest = z.object({
     value: z.nullish(z.string())
 });
 
+export const zApprovalAction = z.enum([
+    'create',
+    'update',
+    'delete'
+]);
+
+/**
+ * One row of what a request changes. `before` is unset for what it adds, `after` for what it
+ * removes; a row whose two values differ is a change.
+ */
+export const zApprovalField = z.object({
+    after: z.nullish(z.string()),
+    before: z.nullish(z.string()),
+    label: z.string()
+});
+
+/**
+ * What a request changes. Each kind applies its own payload.
+ */
+export const zApprovalKind = z.enum(['trigger']);
+
+export const zApprovalStatus = z.enum([
+    'pending',
+    'approved',
+    'rejected',
+    'withdrawn',
+    'replaced',
+    'failed'
+]);
+
+/**
+ * A change an agent asked to make, and what became of it.
+ */
+export const zApproval = z.object({
+    action: zApprovalAction,
+    agent_id: z.string(),
+    created_at: z.int(),
+    decided_at: z.nullish(z.int()),
+    decided_by: z.nullish(z.string()),
+    fields: z.array(zApprovalField),
+    id: z.string(),
+    kind: zApprovalKind,
+    note: z.nullish(z.string()),
+    reason: z.nullish(z.string()),
+    space_id: z.string(),
+    status: zApprovalStatus,
+    summary: z.string()
+});
+
+/**
+ * The answer to an approval: the request as it ended and, right after approving a new webhook,
+ * its URL. The URL holds the secret and is not shown again, to the agent neither.
+ */
+export const zApproveResponse = z.object({
+    approval: zApproval,
+    webhook_url: z.nullish(z.string())
+});
+
 export const zAuthKind = z.enum([
     'none',
     'headers',
@@ -448,6 +506,10 @@ export const zPutSecretSourceRequest = z.object({
     project_id: z.string(),
     secret_path: z.optional(z.string()),
     site_url: z.optional(z.string())
+});
+
+export const zRejectApprovalRequest = z.object({
+    reason: z.nullish(z.string())
 });
 
 export const zReleaseControlRequest = z.object({
@@ -1266,6 +1328,20 @@ export const zCreateTriggerPath = z.object({
 
 export const zCreateTriggerResponse = zTriggerWithUrl;
 
+export const zApproveApprovalPath = z.object({
+    id: z.string()
+});
+
+export const zApproveApprovalResponse = zApproveResponse;
+
+export const zRejectApprovalBody = zRejectApprovalRequest;
+
+export const zRejectApprovalPath = z.object({
+    id: z.string()
+});
+
+export const zRejectApprovalResponse = zApproval;
+
 export const zLoginBody = zLoginRequest;
 
 export const zLoginResponse = zSessionResponse;
@@ -1450,6 +1526,12 @@ export const zStreamAgentStatusesPath = z.object({
 });
 
 export const zStreamAgentStatusesResponse = zAgentStatusEvent;
+
+export const zListApprovalsPath = z.object({
+    space_id: z.string()
+});
+
+export const zListApprovalsResponse = z.array(zApproval);
 
 export const zListComputerProvidersPath = z.object({
     space_id: z.string()
