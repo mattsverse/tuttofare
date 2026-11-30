@@ -56,7 +56,7 @@ pub(super) struct WebhookResponse {
 }
 
 fn webhook_url(state: &AppState, token: &str) -> String {
-    format!("{}{HOOKS_PREFIX}{token}", state.config.origin)
+    super::webhook_url(&state.config, token)
 }
 
 /// An agent's triggers.

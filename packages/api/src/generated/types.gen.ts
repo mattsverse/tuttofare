@@ -126,6 +126,69 @@ export type AnswerInputRequest = {
     value?: string | null;
 };
 
+/**
+ * A change an agent asked to make, and what became of it.
+ */
+export type Approval = {
+    action: ApprovalAction;
+    agent_id: string;
+    created_at: number;
+    decided_at?: number | null;
+    /**
+     * The person who decided.
+     */
+    decided_by?: string | null;
+    /**
+     * The definition, before and after: the whole of what is added, the whole of what is
+     * removed, or both sides of a change.
+     */
+    fields: Array<ApprovalField>;
+    id: string;
+    kind: ApprovalKind;
+    /**
+     * Anything else to know before deciding.
+     */
+    note?: string | null;
+    /**
+     * Why it was rejected (when the person said) or why it failed.
+     */
+    reason?: string | null;
+    space_id: string;
+    status: ApprovalStatus;
+    /**
+     * What the agent asks to do, as in `create the schedule “Digest”`.
+     */
+    summary: string;
+};
+
+export type ApprovalAction = 'create' | 'update' | 'delete';
+
+/**
+ * One row of what a request changes. `before` is unset for what it adds, `after` for what it
+ * removes; a row whose two values differ is a change.
+ */
+export type ApprovalField = {
+    after?: string | null;
+    before?: string | null;
+    label: string;
+};
+
+/**
+ * What a request changes. Each kind applies its own payload.
+ */
+export type ApprovalKind = 'trigger';
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'replaced' | 'failed';
+
+/**
+ * The answer to an approval: the request as it ended and, right after approving a new webhook,
+ * its URL. The URL holds the secret and is not shown again, to the agent neither.
+ */
+export type ApproveResponse = {
+    approval: Approval;
+    webhook_url?: string | null;
+};
+
 export type AuthKind = 'none' | 'headers' | 'oauth';
 
 /**
@@ -896,6 +959,13 @@ export type PutSecretSourceResponse = {
      */
     deleted_local_secrets: number;
     source: SecretSource;
+};
+
+export type RejectApprovalRequest = {
+    /**
+     * Told to the agent. Up to 2000 characters.
+     */
+    reason?: string | null;
 };
 
 export type ReleaseControlRequest = {
@@ -2563,6 +2633,74 @@ export type CreateTriggerResponses = {
 
 export type CreateTriggerResponse = CreateTriggerResponses[keyof CreateTriggerResponses];
 
+export type ApproveApprovalData = {
+    body?: never;
+    path: {
+        /**
+         * Approval id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/approvals/{id}/approve';
+};
+
+export type ApproveApprovalErrors = {
+    /**
+     * Only owners decide (`owners_only`)
+     */
+    403: Problem;
+    404: Problem;
+    /**
+     * It is no longer pending
+     */
+    409: Problem;
+};
+
+export type ApproveApprovalError = ApproveApprovalErrors[keyof ApproveApprovalErrors];
+
+export type ApproveApprovalResponses = {
+    200: ApproveResponse;
+};
+
+export type ApproveApprovalResponse = ApproveApprovalResponses[keyof ApproveApprovalResponses];
+
+export type RejectApprovalData = {
+    body: RejectApprovalRequest;
+    path: {
+        /**
+         * Approval id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/v1/approvals/{id}/reject';
+};
+
+export type RejectApprovalErrors = {
+    /**
+     * The reason is too long
+     */
+    400: Problem;
+    /**
+     * Only owners decide (`owners_only`)
+     */
+    403: Problem;
+    404: Problem;
+    /**
+     * It is no longer pending
+     */
+    409: Problem;
+};
+
+export type RejectApprovalError = RejectApprovalErrors[keyof RejectApprovalErrors];
+
+export type RejectApprovalResponses = {
+    200: Approval;
+};
+
+export type RejectApprovalResponse = RejectApprovalResponses[keyof RejectApprovalResponses];
+
 export type LoginData = {
     body: LoginRequest;
     path?: never;
@@ -3345,6 +3483,27 @@ export type StreamAgentStatusesResponses = {
 };
 
 export type StreamAgentStatusesResponse = StreamAgentStatusesResponses[keyof StreamAgentStatusesResponses];
+
+export type ListApprovalsData = {
+    body?: never;
+    path: {
+        space_id: string;
+    };
+    query?: never;
+    url: '/api/v1/spaces/{space_id}/approvals';
+};
+
+export type ListApprovalsErrors = {
+    404: Problem;
+};
+
+export type ListApprovalsError = ListApprovalsErrors[keyof ListApprovalsErrors];
+
+export type ListApprovalsResponses = {
+    200: Array<Approval>;
+};
+
+export type ListApprovalsResponse = ListApprovalsResponses[keyof ListApprovalsResponses];
 
 export type ListComputerProvidersData = {
     body?: never;

@@ -1,5 +1,5 @@
-//! Agents managing themselves through the tools in `src/agents/tools.rs`: profile, schedules and
-//! watches.
+//! Agents managing themselves through the tools in `src/agents/tools.rs`: profile, schedules,
+//! watches and webhooks. Trigger changes wait for an owner's approval (`src/approvals.rs`).
 #![cfg(unix)]
 #![allow(
     clippy::tests_outside_test_module,
@@ -51,6 +51,29 @@ fn answer_value(answer: &Value) -> Value {
     serde_json::from_str(answer["value"].as_str().unwrap()).unwrap()
 }
 
+/// The approval id a trigger tool answered with, after checking it saved nothing.
+fn pending_id(answer: &Value) -> String {
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["result"]["status"], "pending_approval", "{answer}");
+    answer["result"]["approval_id"].as_str().unwrap().to_owned()
+}
+
+/// Approves a request as the space's owner and returns the answer.
+async fn approve(app: &TestApp, id: &str) -> Value {
+    let (status, body) = app
+        .call("POST", &format!("/api/v1/approvals/{id}/approve"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+async fn triggers_of(app: &TestApp, agent: &str) -> Vec<Value> {
+    let (_, triggers) = app
+        .call("GET", &format!("/api/v1/agents/{agent}/triggers"), None)
+        .await;
+    triggers.as_array().unwrap().clone()
+}
+
 #[tokio::test]
 async fn agents_set_their_description_and_schedules() {
     let app = test_app().await;
@@ -79,11 +102,17 @@ async fn agents_set_their_description_and_schedules() {
     app.call("POST", &path, Some(json!({"message": "schedule"})))
         .await;
     let answers = wait_for_answers(&app, &id, 2).await;
-    let answer = answer_value(&answers[1]);
-    assert_eq!(answer["ok"], true, "{answer}");
-    let (_, triggers) = app
-        .call("GET", &format!("/api/v1/agents/{id}/triggers"), None)
-        .await;
+    let approval = pending_id(&answer_value(&answers[1]));
+    assert_eq!(triggers_of(&app, &id).await, Vec::<Value>::new());
+    let (_, pending) = app.call("GET", &app.s("/approvals"), None).await;
+    assert_eq!(pending[0]["id"], approval.as_str());
+    assert_eq!(pending[0]["summary"], "create the schedule “Digest”");
+    assert_eq!(
+        pending[0]["fields"][2],
+        json!({"label": "Schedule", "before": null, "after": "0 9 * * Mon-Fri (Europe/Rome)"})
+    );
+    approve(&app, &approval).await;
+    let triggers = triggers_of(&app, &id).await;
     assert_eq!(triggers[0]["name"], "Digest");
     assert_eq!(triggers[0]["schedule"], "0 9 * * Mon-Fri");
     assert_eq!(triggers[0]["timezone"], "Europe/Rome");
@@ -102,19 +131,38 @@ async fn agents_change_only_their_own_schedules() {
         json!({"tool": "create_schedule", "params": {"name": "Ping", "message": "ping", "schedule": "*/5 * * * *"}}),
     )
     .await;
-    assert_eq!(created["ok"], true, "{created}");
-    let schedule = created["result"]["id"].as_str().unwrap().to_owned();
+    let approved = approve(&app, &pending_id(&created)).await;
+    assert_eq!(approved["approval"]["status"], "approved", "{approved}");
+    let schedule = triggers_of(&app, &id).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let updated = tool(
+    let paused = tool(
         &app,
         &id,
         json!({"tool": "update_schedule", "params": {"id": schedule, "enabled": false}}),
     )
     .await;
-    assert_eq!(updated["result"]["enabled"], false, "{updated}");
-    assert_eq!(updated["result"]["next_run_at"], Value::Null);
+    let (_, pending) = app.call("GET", &app.s("/approvals"), None).await;
+    assert_eq!(pending[0]["summary"], "pause the schedule “Ping”");
+    assert_eq!(
+        pending[0]["fields"].as_array().unwrap().last().unwrap(),
+        &json!({"label": "State", "before": "On", "after": "Paused"})
+    );
+    approve(&app, &pending_id(&paused)).await;
+    let trigger = &triggers_of(&app, &id).await[0];
+    assert_eq!(trigger["enabled"], false);
+    assert_eq!(trigger["next_run_at"], Value::Null);
+    let unchanged = tool(
+        &app,
+        &id,
+        json!({"tool": "update_schedule", "params": {"id": schedule, "enabled": false}}),
+    )
+    .await;
+    assert_eq!(unchanged["ok"], false, "{unchanged}");
 
-    // Another agent cannot see it, and nobody's agent can touch a webhook.
+    // Another agent cannot see it, and the schedule tools refuse webhooks.
     let foreign = tool(
         &app,
         &other,
@@ -141,7 +189,12 @@ async fn agents_change_only_their_own_schedules() {
     )
     .await;
     assert_eq!(refused["ok"], false);
-    assert!(refused["error"].as_str().unwrap().contains("webhook"));
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("delete_webhook")
+    );
 
     let listed = tool(&app, &id, json!({"tool": "list_triggers", "params": {}})).await;
     assert_eq!(listed["result"].as_array().unwrap().len(), 2);
@@ -151,7 +204,8 @@ async fn agents_change_only_their_own_schedules() {
         json!({"tool": "delete_schedule", "params": {"id": schedule}}),
     )
     .await;
-    assert_eq!(deleted["ok"], true);
+    approve(&app, &pending_id(&deleted)).await;
+    assert_eq!(triggers_of(&app, &id).await.len(), 1);
     let bad = tool(
         &app,
         &id,
@@ -269,12 +323,13 @@ async fn agents_watch_only_what_they_can_reach() {
         .await;
     assert_eq!(status, StatusCode::OK);
     let created = tool(&app, &id, drive).await;
-    assert_eq!(created["ok"], true, "{created}");
-    let watch = &created["result"]["watch"];
+    approve(&app, &pending_id(&created)).await;
+    let created = &triggers_of(&app, &id).await[0];
+    let watch = &created["watch"];
     assert_eq!(watch["connector_id"], connector_id.as_str());
     assert_eq!(watch["arguments"], json!({"folder": "inbox"}));
     assert_eq!(watch["interval_minutes"], 15);
-    let watch_id = created["result"]["id"].as_str().unwrap().to_owned();
+    let watch_id = created["id"].as_str().unwrap().to_owned();
 
     // Updates keep what they leave out.
     let updated = tool(
@@ -283,13 +338,11 @@ async fn agents_watch_only_what_they_can_reach() {
         json!({"tool": "update_watch", "params": {"id": watch_id, "interval_minutes": 60}}),
     )
     .await;
-    assert_eq!(updated["ok"], true, "{updated}");
-    assert_eq!(updated["result"]["watch"]["interval_minutes"], 60);
-    assert_eq!(updated["result"]["watch"]["target"], "list_files");
-    assert_eq!(
-        updated["result"]["watch"]["fields"],
-        json!(["id", "modifiedTime"])
-    );
+    approve(&app, &pending_id(&updated)).await;
+    let updated = &triggers_of(&app, &id).await[0];
+    assert_eq!(updated["watch"]["interval_minutes"], 60);
+    assert_eq!(updated["watch"]["target"], "list_files");
+    assert_eq!(updated["watch"]["fields"], json!(["id", "modifiedTime"]));
 
     // Schedule tools refuse watches, and the other way round.
     let wrong = tool(
@@ -308,7 +361,8 @@ async fn agents_watch_only_what_they_can_reach() {
         json!({"tool": "delete_watch", "params": {"id": watch_id}}),
     )
     .await;
-    assert_eq!(deleted["ok"], true, "{deleted}");
+    approve(&app, &pending_id(&deleted)).await;
+    assert_eq!(triggers_of(&app, &id).await, Vec::<Value>::new());
 }
 
 #[tokio::test]

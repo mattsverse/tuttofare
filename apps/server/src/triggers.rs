@@ -4,6 +4,7 @@
 //! changes ([`watch`]). The agent gets the message like any chat message, queued as a follow-up
 //! when busy.
 
+pub mod approval;
 pub mod cron;
 pub mod header;
 mod routes;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sqlx::{Any, Executor};
 use tokio::sync::Notify;
 use utoipa::ToSchema;
 
@@ -150,7 +152,7 @@ impl Trigger {
 
 const MAX_MESSAGE: usize = 16 * 1024;
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateTriggerRequest {
     pub name: String,
     pub kind: TriggerKind,
@@ -169,7 +171,7 @@ pub struct CreateTriggerRequest {
 }
 
 /// Changes to a trigger. Omitted fields keep their value.
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdateTriggerRequest {
     pub name: Option<String>,
     pub message: Option<String>,
@@ -178,6 +180,12 @@ pub struct UpdateTriggerRequest {
     /// Watches only. A new watch starts over from a fresh baseline.
     pub watch: Option<Watch>,
     pub enabled: Option<bool>,
+}
+
+/// The URL of the webhook whose secret token is `token`.
+#[must_use]
+pub fn webhook_url(config: &crate::config::Config, token: &str) -> String {
+    format!("{}{HOOKS_PREFIX}{token}", config.origin)
 }
 
 const fn default_true() -> bool {
@@ -226,6 +234,23 @@ pub(crate) async fn create(
     agent_id: &str,
     request: CreateTriggerRequest,
 ) -> ApiResult<(Trigger, Option<String>)> {
+    let trigger = prepare(db, agent_id, request).await?;
+    let token = (trigger.kind == TriggerKind::Webhook).then(crate::auth::new_token);
+    insert(
+        db.pool(),
+        &trigger,
+        token.as_deref().map(crate::auth::hash_token).as_deref(),
+    )
+    .await?;
+    Ok((trigger, token))
+}
+
+/// The trigger `request` would add to the agent, checked but not saved.
+pub(crate) async fn prepare(
+    db: &Db,
+    agent_id: &str,
+    request: CreateTriggerRequest,
+) -> ApiResult<Trigger> {
     let name = validate_name(&request.name)?;
     let message = validate_message(&request.message, request.kind)?;
     let watch = match (request.kind, request.watch) {
@@ -280,14 +305,7 @@ pub(crate) async fn create(
     } else {
         trigger.next_run(now)
     };
-    let token = (request.kind == TriggerKind::Webhook).then(crate::auth::new_token);
-    insert(
-        db,
-        &trigger,
-        token.as_deref().map(crate::auth::hash_token).as_deref(),
-    )
-    .await?;
-    Ok((trigger, token))
+    Ok(trigger)
 }
 
 /// Applies `request` to `trigger` and saves it. Callers poke the [`Scheduler`].
@@ -296,6 +314,17 @@ pub(crate) async fn change(
     trigger: &mut Trigger,
     request: UpdateTriggerRequest,
 ) -> ApiResult<()> {
+    let rewatch = revise(db, trigger, request).await?;
+    update(db.pool(), trigger, rewatch, None).await.map(|_| ())
+}
+
+/// Applies `request` to `trigger` without saving it. True when the watch changed, so its
+/// snapshot must start over.
+pub(crate) async fn revise(
+    db: &Db,
+    trigger: &mut Trigger,
+    request: UpdateTriggerRequest,
+) -> ApiResult<bool> {
     if let Some(name) = request.name {
         trigger.name = validate_name(&name)?;
     }
@@ -328,13 +357,10 @@ pub(crate) async fn change(
     let now = now_millis();
     trigger.updated_at = now;
     trigger.next_run_at = trigger.next_run(now);
-    if rewatch {
-        set_snapshot(db, &trigger.id, None).await?;
-        if trigger.enabled {
-            trigger.next_run_at = Some(now);
-        }
+    if rewatch && trigger.enabled {
+        trigger.next_run_at = Some(now);
     }
-    update(db, trigger).await
+    Ok(rewatch)
 }
 
 async fn validate_watch(db: &Db, agent_id: &str, watch: Watch) -> ApiResult<Watch> {
@@ -387,7 +413,12 @@ async fn get_by_token_hash(db: &Db, token_hash: &str) -> ApiResult<Option<Trigge
     Ok(row.map(Into::into))
 }
 
-async fn insert(db: &Db, trigger: &Trigger, token_hash: Option<&str>) -> ApiResult<()> {
+/// Saves the new `trigger` through `executor`, such as a transaction.
+pub(crate) async fn insert<'e>(
+    executor: impl Executor<'e, Database = Any>,
+    trigger: &Trigger,
+    token_hash: Option<&str>,
+) -> ApiResult<()> {
     sqlx::query(
         "INSERT INTO triggers (id, agent_id, name, kind, message, schedule, timezone, token_hash, \
          enabled, next_run_at, last_run_at, last_result, created_at, updated_at, watch) \
@@ -408,28 +439,49 @@ async fn insert(db: &Db, trigger: &Trigger, token_hash: Option<&str>) -> ApiResu
     .bind(trigger.created_at)
     .bind(trigger.updated_at)
     .bind(watch_json(trigger))
-    .execute(db.pool())
+    .execute(executor)
     .await?;
     Ok(())
 }
 
-async fn update(db: &Db, trigger: &Trigger) -> ApiResult<()> {
-    sqlx::query(
-        "UPDATE triggers SET name = $1, message = $2, schedule = $3, timezone = $4, enabled = $5, \
-         next_run_at = $6, updated_at = $7, watch = $8 WHERE id = $9",
-    )
-    .bind(&trigger.name)
-    .bind(&trigger.message)
-    .bind(&trigger.schedule)
-    .bind(&trigger.timezone)
-    .bind(i64::from(trigger.enabled))
-    .bind(trigger.next_run_at)
-    .bind(trigger.updated_at)
-    .bind(watch_json(trigger))
-    .bind(&trigger.id)
-    .execute(db.pool())
-    .await?;
-    Ok(())
+/// Saves `trigger` through `executor`, starting its watch over from a fresh baseline when
+/// `rewatch`. With `expected`, only if its `updated_at` is still that. Returns whether it was saved.
+pub(crate) async fn update<'e>(
+    executor: impl Executor<'e, Database = Any>,
+    trigger: &Trigger,
+    rewatch: bool,
+    expected: Option<i64>,
+) -> ApiResult<bool> {
+    let query = if expected.is_some() {
+        sqlx::query(
+            "UPDATE triggers SET name = $1, message = $2, schedule = $3, timezone = $4, \
+             enabled = $5, next_run_at = $6, updated_at = $7, watch = $8, \
+             watch_snapshot = CASE WHEN $9 = 1 THEN NULL ELSE watch_snapshot END \
+             WHERE id = $10 AND updated_at = $11",
+        )
+    } else {
+        sqlx::query(
+            "UPDATE triggers SET name = $1, message = $2, schedule = $3, timezone = $4, \
+             enabled = $5, next_run_at = $6, updated_at = $7, watch = $8, \
+             watch_snapshot = CASE WHEN $9 = 1 THEN NULL ELSE watch_snapshot END WHERE id = $10",
+        )
+    };
+    let query = query
+        .bind(&trigger.name)
+        .bind(&trigger.message)
+        .bind(&trigger.schedule)
+        .bind(&trigger.timezone)
+        .bind(i64::from(trigger.enabled))
+        .bind(trigger.next_run_at)
+        .bind(trigger.updated_at)
+        .bind(watch_json(trigger))
+        .bind(i64::from(rewatch))
+        .bind(&trigger.id);
+    let query = match expected {
+        Some(expected) => query.bind(expected),
+        None => query,
+    };
+    Ok(query.execute(executor).await?.rows_affected() == 1)
 }
 
 fn watch_json(trigger: &Trigger) -> Option<String> {
@@ -469,6 +521,23 @@ async fn set_token_hash(db: &Db, id: &str, token_hash: &str) -> ApiResult<()> {
         .execute(db.pool())
         .await?;
     Ok(())
+}
+
+/// Deletes the trigger `id` only if its `updated_at` is still `expected`. Returns whether it did.
+pub(crate) async fn delete_if_unchanged<'e>(
+    executor: impl Executor<'e, Database = Any>,
+    id: &str,
+    expected: i64,
+) -> ApiResult<bool> {
+    Ok(
+        sqlx::query("DELETE FROM triggers WHERE id = $1 AND updated_at = $2")
+            .bind(id)
+            .bind(expected)
+            .execute(executor)
+            .await?
+            .rows_affected()
+            == 1,
+    )
 }
 
 pub(crate) async fn delete(db: &Db, id: &str) -> ApiResult<()> {

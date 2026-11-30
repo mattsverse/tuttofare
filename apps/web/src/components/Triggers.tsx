@@ -509,7 +509,7 @@ function CompareFields() {
   )
 }
 
-function WebhookUrl({ name, url, onDone }: { name: string; url: string; onDone: () => void }) {
+export function WebhookUrl({ name, url, onDone }: { name: string; url: string; onDone: () => void }) {
   return (
     <div className="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
       <p className="font-medium">Webhook URL for {name}</p>

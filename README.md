@@ -114,10 +114,21 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   from `AvatarStyle` and a seed). The web app draws avatars itself with `@dicebear/core`, loading each style
   on demand; nothing is sent to DiceBear's servers.
 - Self-management: every agent also gets `get_profile`, `set_description`, `set_avatar`, `list_triggers`,
-  `create_schedule`, `update_schedule` and `delete_schedule` (`apps/server/src/agents/tools.ts`, written as
-  `tuttofare-tools.ts`). Each call is an `editor` dialog titled `tuttofare:tool` that the supervisor answers
-  itself (`agents/tools.rs`), so it needs no network access or credentials and reaches only that agent's
-  own row and triggers. Webhooks are listed but stay the person's to change.
+  `create_`/`update_`/`delete_` `schedule`, `watch` and `webhook`, `list_approvals` and `withdraw_approval`
+  (`apps/server/src/agents/tools.ts`, written as `tuttofare-tools.ts`). Each call is an `editor` dialog titled
+  `tuttofare:tool` that the supervisor answers itself (`agents/tools.rs`), so it needs no network access or
+  credentials and reaches only that agent's own row and triggers.
+- Approvals (`apps/server/src/approvals.rs`): the trigger tools save nothing. Each checks the change, stores it
+  as a pending request (`approvals` table; pausing or resuming counts as a change) and answers at once with
+  `pending_approval` and its id. An owner of the space approves or rejects it from the agent's chat (`GET
+  /api/v1/spaces/{space_id}/approvals`, `POST /api/v1/approvals/{id}/approve` or `…/reject` with an optional
+  reason); it shows the whole definition, before and after for a change. Approving applies it, unless the
+  trigger changed since the agent asked (then it ends as `failed`); a new webhook's URL goes only to whoever
+  approved. The agent is told the decision as a message headed `[approval <id> <status>]` (stored with the decision; a queued one counts once the agent's conversation has it; retried
+  whenever the agent's process starts running; `list_approvals` shows them too). Requests never expire; a newer request of the agent about the same
+  trigger (or a new one of the same name) replaces its pending one, and `withdraw_approval` takes one back.
+  Changes people make themselves need none. Another kind of change plugs in as an `ApprovalKind` with its own
+  apply code (`triggers/approval.rs` is the first).
 - Agent messages: `list_agents` shows the other agents of the same space (id, name, description, running), and
   `send_message` (`to`: an id or exact name) delivers a prompt headed `[message from agent "<name>" (<id>)…]`
   through the same path as triggers. A reply is a new `send_message`; stopped agents are refused.
