@@ -58,7 +58,9 @@ sees who sent it, and answers with its own `send_message`. Stopped agents cannot
 An agent can start helpers for work that would block it: `spawn_subagent` takes a task, a prompt and,
 optionally, a name and model, and returns at once. A sub-agent:
 
-- shares the working directory and computer of its parent, and gets its model, instructions, connectors and skills;
+- shares the working directory and computer of its parent, and gets its instructions, connectors and skills;
+- runs on the model the parent names, else the agent's **Sub-agent model** setting, else the parent's own model.
+  If the sub-agent model is unavailable, it runs on the parent's model and a warning says so;
 - has the computer tools and `message_parent`, but cannot ask people questions, change its profile or message
   other agents;
 - reports back each time it settles: its last message is delivered to the parent;

@@ -83,7 +83,7 @@
         "tags": [
           "agents"
         ],
-        "summary": "Changes an agent's name, description, avatar, model or instructions.",
+        "summary": "Changes an agent's name, description, avatar, model, instructions or sub-agent settings.",
         "operationId": "updateAgent",
         "parameters": [
           {
@@ -5654,6 +5654,13 @@
             "$ref": "#/components/schemas/AgentStatus",
             "description": "What the agent's process is doing right now."
           },
+          "subagent_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model its sub-agents start on when it names none, `provider/model-id`. `null`: its own\nmodel. If it is unavailable when a sub-agent starts, the sub-agent gets the agent's model."
+          },
           "subtask": {
             "oneOf": [
               {
@@ -8549,6 +8556,13 @@
               "string",
               "null"
             ]
+          },
+          "subagent_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The model its sub-agents start on, `provider/model-id`; an empty string uses the agent's\nown. Applies to sub-agents started afterwards; it restarts nothing."
           }
         }
       },

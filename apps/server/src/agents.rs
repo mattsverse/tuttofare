@@ -162,6 +162,8 @@ pub struct AgentRecord {
     pub subtask: Option<Subtask>,
     /// How many sub-agents it may have running at once. 0 turns them off.
     pub max_subagents: i64,
+    /// The model its sub-agents start on when `spawn_subagent` names none. `None`: its own.
+    pub subagent_model: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -171,7 +173,7 @@ macro_rules! columns {
     () => {
         "id, space_id, name, description, avatar_style, avatar_seed, model, instructions, \
          desired_state, parent_id, task, task_state, task_result, task_finished_at, \
-         max_subagents, created_at, updated_at"
+         max_subagents, subagent_model, created_at, updated_at"
     };
 }
 
@@ -192,6 +194,7 @@ struct AgentRow {
     task_result: Option<String>,
     task_finished_at: Option<i64>,
     max_subagents: i64,
+    subagent_model: String,
     created_at: i64,
     updated_at: i64,
 }
@@ -227,6 +230,7 @@ impl From<AgentRow> for AgentRecord {
             desired_state: DesiredState::parse(&row.desired_state),
             subtask,
             max_subagents: row.max_subagents,
+            subagent_model: Some(row.subagent_model).filter(|model| !model.is_empty()),
             created_at: row.created_at,
             updated_at: row.updated_at,
         }
@@ -243,6 +247,7 @@ pub struct AgentFields {
     pub model: String,
     pub instructions: String,
     pub max_subagents: i64,
+    pub subagent_model: Option<String>,
 }
 
 /// The most sub-agents a person can let one agent run at once.
@@ -449,6 +454,7 @@ async fn insert(
         desired_state,
         subtask,
         max_subagents: fields.max_subagents,
+        subagent_model: fields.subagent_model,
         created_at: now,
         updated_at: now,
     };
@@ -456,7 +462,7 @@ async fn insert(
     sqlx::query(concat!(
         "INSERT INTO agents (",
         columns!(),
-        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"
+        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)"
     ))
     .bind(&agent.id)
     .bind(&agent.space_id)
@@ -473,6 +479,7 @@ async fn insert(
     .bind(subtask.and_then(|subtask| subtask.result.as_deref()))
     .bind(subtask.and_then(|subtask| subtask.finished_at))
     .bind(agent.max_subagents)
+    .bind(agent.subagent_model.as_deref().unwrap_or(""))
     .bind(agent.created_at)
     .bind(agent.updated_at)
     .execute(db.pool())
@@ -537,8 +544,8 @@ pub(crate) async fn update_profile(
 pub(crate) async fn update(db: &Db, agent: &AgentRecord) -> ApiResult<()> {
     sqlx::query(
         "UPDATE agents SET name = $1, description = $2, avatar_style = $3, avatar_seed = $4, \
-         model = $5, instructions = $6, desired_state = $7, max_subagents = $8, updated_at = $9 \
-         WHERE id = $10",
+         model = $5, instructions = $6, desired_state = $7, max_subagents = $8, subagent_model = $9, \
+         updated_at = $10 WHERE id = $11",
     )
     .bind(&agent.name)
     .bind(&agent.description)
@@ -548,6 +555,7 @@ pub(crate) async fn update(db: &Db, agent: &AgentRecord) -> ApiResult<()> {
     .bind(&agent.instructions)
     .bind(agent.desired_state.as_str())
     .bind(agent.max_subagents)
+    .bind(agent.subagent_model.as_deref().unwrap_or(""))
     .bind(agent.updated_at)
     .bind(&agent.id)
     .execute(db.pool())

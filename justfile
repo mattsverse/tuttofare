@@ -75,6 +75,8 @@ test-rust:
     cargo test --workspace --locked --doc
 
 test-web:
+    # Headless Chromium for the web app's layout tests (`*.layout.test.ts`); skipped once downloaded.
+    cd apps/web && bunx playwright-core install chromium
     cd packages/api && bun run test
     cd apps/web && bun run test
     cd apps/landing && bun run test

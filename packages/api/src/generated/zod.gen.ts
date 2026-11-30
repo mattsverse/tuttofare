@@ -855,6 +855,7 @@ export const zAgent = z.object({
     name: z.string(),
     space_id: z.string(),
     status: zAgentStatus,
+    subagent_model: z.nullish(z.string()),
     subtask: z.nullish(zSubtask),
     updated_at: z.int()
 });
@@ -915,7 +916,8 @@ export const zUpdateAgentRequest = z.object({
     instructions: z.nullish(z.string()),
     max_subagents: z.nullish(z.int()),
     model: z.nullish(z.string()),
-    name: z.nullish(z.string())
+    name: z.nullish(z.string()),
+    subagent_model: z.nullish(z.string())
 });
 
 /**

@@ -61,6 +61,9 @@ pub(super) struct Agent {
     pub subtask: Option<Subtask>,
     /// How many sub-agents it may have running at once. 0 turns them off.
     pub max_subagents: i64,
+    /// The model its sub-agents start on when it names none, `provider/model-id`. `null`: its own
+    /// model. If it is unavailable when a sub-agent starts, the sub-agent gets the agent's model.
+    pub subagent_model: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -93,6 +96,9 @@ pub(super) struct UpdateAgentRequest {
     pub instructions: Option<String>,
     /// 0 to 20. Turning sub-agents on or off restarts a running agent.
     pub max_subagents: Option<i64>,
+    /// The model its sub-agents start on, `provider/model-id`; an empty string uses the agent's
+    /// own. Applies to sub-agents started afterwards; it restarts nothing.
+    pub subagent_model: Option<String>,
 }
 
 /// How many sub-agents were cleared.
@@ -189,6 +195,7 @@ fn view(state: &AppState, agent: AgentRecord) -> Agent {
         desired_state: agent.desired_state,
         subtask: agent.subtask,
         max_subagents: agent.max_subagents,
+        subagent_model: agent.subagent_model,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
     }
@@ -273,6 +280,7 @@ async fn create_agent(
         max_subagents: super::validate_max_subagents(
             body.max_subagents.unwrap_or(super::DEFAULT_MAX_SUBAGENTS),
         )?,
+        subagent_model: None,
     };
     crate::providers::check_model(&state.secrets, &state.db, &space_id, &fields.model).await?;
     let desired = if body.start {
@@ -305,7 +313,7 @@ async fn get_agent(
     Ok(Json(view(&state, agent)))
 }
 
-/// Changes an agent's name, description, avatar, model or instructions.
+/// Changes an agent's name, description, avatar, model, instructions or sub-agent settings.
 #[utoipa::path(
     patch,
     path = "/api/v1/agents/{id}",
@@ -351,6 +359,16 @@ async fn update_agent(
     }
     if let Some(max) = body.max_subagents {
         agent.max_subagents = super::validate_max_subagents(max)?;
+    }
+    if let Some(model) = body.subagent_model {
+        agent.subagent_model = if model.trim().is_empty() {
+            None
+        } else {
+            let model = super::validate_model(&model)?;
+            crate::providers::check_model(&state.secrets, &state.db, &agent.space_id, &model)
+                .await?;
+            Some(model)
+        };
     }
     agent.updated_at = now_millis();
     super::update(&state.db, &agent).await?;

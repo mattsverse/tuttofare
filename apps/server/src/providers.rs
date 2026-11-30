@@ -230,6 +230,40 @@ pub(crate) async fn check_model(
     ))
 }
 
+/// Checks that the key of `model`'s provider can be read as agents get it: a secret that no
+/// longer decrypts, or an empty one, counts as missing. [`check_model`] only checks that the secret is listed, so an
+/// agent a person made can show why it cannot start; this is for when another model can be used.
+pub(crate) async fn check_key(
+    secrets: &Secrets,
+    db: &Db,
+    space_id: &str,
+    model: &str,
+) -> ApiResult<()> {
+    let provider = model
+        .split_once('/')
+        .map_or(model, |(provider, _)| provider);
+    let (name, key) = if let Some(builtin) = builtin_for(provider) {
+        (builtin.name.to_owned(), builtin.env_var.to_owned())
+    } else {
+        let Some(found) = get_by_slug(db, space_id, provider)
+            .await?
+            .and_then(|custom| custom.api_key_secret.map(|key| (custom.name, key)))
+        else {
+            return Ok(());
+        };
+        found
+    };
+    // pi treats an empty key as none.
+    let value = secrets.value(space_id, &key).await?;
+    if value.is_some_and(|value| !value.trim().is_empty()) {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(
+        "missing_key_secret",
+        format!("The key of {name} is missing: the space has no secret {key}."),
+    ))
+}
+
 // --- Repository -------------------------------------------------------------------------------
 
 async fn rows(db: &Db, space_id: &str) -> ApiResult<Vec<Row>> {

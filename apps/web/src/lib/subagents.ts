@@ -19,11 +19,14 @@ export type SubagentNote =
   | { kind: 'from-subagent'; name: string; id: string; body: string }
   /** A message from the parent, in the sub-agent's conversation. */
   | { kind: 'from-parent'; name: string; body: string }
+  /** A sub-agent's first message when it could not start on the sub-agent model the person set. */
+  | { kind: 'model-fallback'; warning: string; body: string }
 
 const ID = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
 const REPORT = new RegExp(`^\\[sub-agent "(.*)" \\(${ID}\\) (finished|failed): (.*)\\]\\n`)
 const FROM_SUBAGENT = new RegExp(`^\\[message from sub-agent "(.*)" \\(${ID}\\)\\. Answer with message_subagent\\.\\]\\n`)
 const FROM_PARENT = /^\[message from your parent agent "(.*)"\]\n/
+const MODEL_FALLBACK = /^\[model fallback: (.*)\]\n/
 
 export function parseSubagentNote(text: string): SubagentNote | null {
   let match = REPORT.exec(text)
@@ -47,6 +50,11 @@ export function parseSubagentNote(text: string): SubagentNote | null {
   if (match) {
     const [header, name] = match
     return { kind: 'from-parent', name: name ?? '', body: text.slice(header.length) }
+  }
+  match = MODEL_FALLBACK.exec(text)
+  if (match) {
+    const [header, warning] = match
+    return { kind: 'model-fallback', warning: warning ?? '', body: text.slice(header.length) }
   }
   return null
 }

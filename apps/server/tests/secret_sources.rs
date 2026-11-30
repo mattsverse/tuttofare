@@ -276,6 +276,41 @@ async fn source_changes_restart_subagents_too() {
 }
 
 #[tokio::test]
+async fn an_empty_key_makes_subagents_fall_back() {
+    let app = test_app().await;
+    let infisical = infisical().await;
+    infisical.set("OPENAI_API_KEY", "sk-openai");
+    let (status, _) = connect(&app, infisical.source()).await;
+    assert_eq!(status, StatusCode::OK);
+    let parent = app.create_agent_on("anthropic/claude-sonnet-5-5").await;
+    app.wait_for(&parent, is_state("running")).await;
+    let (status, saved) = app
+        .call(
+            "PATCH",
+            &format!("/api/v1/agents/{parent}"),
+            Some(json!({"subagent_model": "openai/gpt-5"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    // Cleared in Infisical: listed, but pi has no key to use.
+    infisical.set("OPENAI_API_KEY", "");
+    let (status, _) = connect(&app, infisical.source()).await;
+    assert_eq!(status, StatusCode::OK);
+    let spawned = tools::run(
+        &app.agents,
+        &parent,
+        &json!({"tool": "spawn_subagent", "params": {"task": "t", "prompt": "go"}}).to_string(),
+    )
+    .await;
+    assert_eq!(
+        spawned["result"]["model"], "anthropic/claude-sonnet-5-5",
+        "{spawned}"
+    );
+    assert!(spawned["result"]["warning"].is_string(), "{spawned}");
+}
+
+#[tokio::test]
 async fn an_agent_whose_endpoint_key_is_missing_does_not_start() {
     let app = test_app().await;
     let infisical = infisical().await;

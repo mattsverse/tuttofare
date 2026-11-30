@@ -27,6 +27,15 @@ describe('parseSubagentNote', () => {
     })
   })
 
+  test('reads model fallback warnings and keeps the task', () => {
+    expect(parseSubagentNote('[model fallback: The sub-agent model openai/gpt-5 is unavailable (Connect OpenAI in Providers first.), so it runs on anthropic/claude-sonnet-5-5 instead.]\nCount [all] files')).toEqual({
+      kind: 'model-fallback',
+      warning:
+        'The sub-agent model openai/gpt-5 is unavailable (Connect OpenAI in Providers first.), so it runs on anthropic/claude-sonnet-5-5 instead.',
+      body: 'Count [all] files',
+    })
+  })
+
   test('leaves other messages alone', () => {
     expect(parseSubagentNote('hello')).toBeNull()
     expect(parseSubagentNote('[sub-agent "x" (not-an-id) finished: t]\nbody')).toBeNull()
