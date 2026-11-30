@@ -29,9 +29,13 @@ Stopping an agent from its panel ends its process until you start it again. Its 
 
 ## Questions
 
-When an agent needs a decision, it asks with its `ask_user` tool: a choice, a yes or no, a line of text or
-a longer text. The run pauses, the agent shows a question mark in the sidebar, and the question appears in
-the conversation until someone answers it.
+When an agent needs a decision, it asks with its `ask_user` tool: a yes or no (with labels such as Approve and
+Reject), one of a few options, any of a few options (checkboxes), or free text. The run pauses, the agent
+shows a question mark in the sidebar, and the question appears in the conversation until someone answers it.
+
+Text boxes grow with what you type: Enter starts a new line, and Ctrl+Enter (⌘+Enter on a Mac) or the Send
+button sends. When the agent allows it, you can add a note to your pick, or skip the options and answer in
+your own words.
 
 ## What every agent can do for itself
 

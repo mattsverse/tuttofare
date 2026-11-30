@@ -21,6 +21,7 @@ import { toast } from 'sonner'
 import { AgentApprovals, useRevealedUrls } from '@/components/AgentApprovals'
 import { AgentAvatar } from '@/components/AgentAvatar'
 import { ApprovalQuestion } from '@/components/ApprovalQuestion'
+import { PickAnswer, TextAnswer } from '@/components/AskAnswer'
 import { Markdown } from '@/components/Markdown'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
@@ -38,7 +39,6 @@ import {
   MessageScrollerViewport,
 } from '@/components/ui/message-scroller'
 import { Spinner } from '@/components/ui/spinner'
-import { Textarea } from '@/components/ui/textarea'
 import { markSeen } from '@/lib/agent-activity'
 import { parsedMarkdown, warmMarkdown } from '@/lib/markdown'
 import { useCurrentUser } from '@/lib/session'
@@ -496,7 +496,6 @@ function QuestionCard({
   onAnswer: (payload: InputPayload) => void
   onDismiss: () => void
 }) {
-  const [text, setText] = useState(request?.prefill ?? '')
   if (!request) return null
   return (
     <div className="grid gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
@@ -508,50 +507,10 @@ function QuestionCard({
       {request.kind === 'select' && isApproval(request) && (
         <ApprovalQuestion request={request} busy={busy} onAnswer={onAnswer} />
       )}
-      {request.kind === 'select' && !isApproval(request) && (
-        <div className="flex flex-wrap gap-2">
-          {request.options.map((option) => (
-            <Button key={option} variant="outline" size="sm" disabled={busy} onClick={() => onAnswer({ value: option })}>
-              {option}
-            </Button>
-          ))}
-        </div>
+      {(request.kind === 'confirm' || request.kind === 'multi_select' || (request.kind === 'select' && !isApproval(request))) && (
+        <PickAnswer request={request} busy={busy} onAnswer={onAnswer} />
       )}
-      {request.kind === 'confirm' && (
-        <div className="flex gap-2">
-          <Button size="sm" disabled={busy} onClick={() => onAnswer({ confirmed: true })}>
-            Yes
-          </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => onAnswer({ confirmed: false })}>
-            No
-          </Button>
-        </div>
-      )}
-      {(request.kind === 'input' || request.kind === 'editor') && (
-        <form
-          className="grid gap-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            onAnswer({ value: text })
-          }}
-        >
-          {request.kind === 'input' ? (
-            <Input
-              autoFocus
-              value={text}
-              placeholder={request.placeholder ?? 'Your answer'}
-              onChange={(event) => setText(event.target.value)}
-            />
-          ) : (
-            <Textarea autoFocus rows={6} value={text} onChange={(event) => setText(event.target.value)} />
-          )}
-          <div>
-            <Button type="submit" size="sm" disabled={busy}>
-              Answer
-            </Button>
-          </div>
-        </form>
-      )}
+      {(request.kind === 'input' || request.kind === 'editor') && <TextAnswer request={request} busy={busy} onAnswer={onAnswer} />}
       <div className="flex items-center gap-3 text-xs text-muted-foreground">
         <button type="button" className="underline underline-offset-4 hover:text-foreground" disabled={busy} onClick={onDismiss}>
           Dismiss

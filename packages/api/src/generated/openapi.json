@@ -5826,12 +5826,29 @@
               "type": "string"
             }
           },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A note to go with `confirmed` or `selected`, for a typed question with `allow_other`."
+          },
           "run_id": {
             "type": [
               "string",
               "null"
             ],
             "description": "The AG-UI run id the client resumes as; the agent's continued work streams under it."
+          },
+          "selected": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The options picked, for a typed `ask_user` question (`ask`): one for `choice`, any for\n`multi_choice`."
           },
           "value": {
             "type": [
@@ -5986,6 +6003,16 @@
             ]
           }
         }
+      },
+      "AskType": {
+        "type": "string",
+        "description": "The kind of answer a typed `ask_user` question wants.",
+        "enum": [
+          "text",
+          "confirm",
+          "choice",
+          "multi_choice"
+        ]
       },
       "AuthKind": {
         "type": "string",
@@ -7142,6 +7169,7 @@
         "description": "The kind of answer a question expects.",
         "enum": [
           "select",
+          "multi_select",
           "confirm",
           "input",
           "editor",
@@ -7157,9 +7185,25 @@
           "title",
           "options",
           "fields",
-          "owners_only"
+          "owners_only",
+          "allow_other"
         ],
         "properties": {
+          "allow_other": {
+            "type": "boolean",
+            "description": "The person may add a `note` to their answer, or answer with a `value` in their own words."
+          },
+          "ask": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AskType",
+                "description": "Set for a typed `ask_user` question, whose answer Tuttofare checks and hands the agent as\nJSON. Picks go as `selected` (one for `choice`), the person's own words as `value`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "expires_at": {
             "type": [
               "integer",

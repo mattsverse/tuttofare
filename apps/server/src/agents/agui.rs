@@ -504,17 +504,10 @@ mod tests {
 
     fn question() -> InputRequest {
         InputRequest {
-            id: "ui-1".into(),
             kind: InputKind::Select,
             title: "Deploy now?".into(),
-            message: None,
             options: vec!["Yes".into(), "Later".into()],
-            placeholder: None,
-            prefill: None,
-            expires_at: None,
-            fields: Vec::new(),
-            owners_only: false,
-            sign_in_connector_id: None,
+            ..InputRequest::new("ui-1".into())
         }
     }
 

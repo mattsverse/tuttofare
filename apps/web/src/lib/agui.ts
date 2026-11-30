@@ -13,8 +13,9 @@ export const INPUT_REQUEST_KEY = 'tuttofare:inputRequest'
 
 /** What an answer to an interrupt carries; `answerInput` takes the same fields. */
 export const zInputPayload = z.union([
-  z.object({ value: z.string(), fields: z.optional(z.record(z.string(), z.string())) }),
-  z.object({ confirmed: z.boolean() }),
+  z.object({ value: z.string(), note: z.optional(z.string()), fields: z.optional(z.record(z.string(), z.string())) }),
+  z.object({ confirmed: z.boolean(), note: z.optional(z.string()) }),
+  z.object({ selected: z.array(z.string()), note: z.optional(z.string()) }),
 ])
 export type InputPayload = z.infer<typeof zInputPayload>
 

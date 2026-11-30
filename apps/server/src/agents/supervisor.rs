@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
 use super::agui::Chat;
+use super::ask::{self, AskType};
 use super::subagents;
 use super::tools::{self, ToolCall};
 use crate::auth::User;
@@ -111,9 +112,15 @@ impl Default for AgentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InputKind {
-    /// One of `options` (a `value`).
+    /// One of `options`: a `value` for pi's own select, `selected` with one option for a typed
+    /// `ask_user` choice. With `allow_other`, also a `note`, or a `value` in the person's own words
+    /// instead.
     Select,
-    /// Yes or no (`confirmed`).
+    /// Any of `options`, at least one (`selected`), from a typed `ask_user`. With `allow_other`, also a
+    /// `note`, or a `value` in the person's own words instead.
+    MultiSelect,
+    /// Yes or no (`confirmed`). From `ask_user`, `options` holds the labels of the yes and no
+    /// buttons, and with `allow_other` a `note` may go along, or a `value` instead.
     Confirm,
     /// One line of text (a `value`).
     Input,
@@ -144,6 +151,11 @@ pub struct InputRequest {
     pub owners_only: bool,
     /// A connector to sign in to. The question answers itself once someone has signed in.
     pub sign_in_connector_id: Option<String>,
+    /// The person may add a `note` to their answer, or answer with a `value` in their own words.
+    pub allow_other: bool,
+    /// Set for a typed `ask_user` question, whose answer Tuttofare checks and hands the agent as
+    /// JSON. Picks go as `selected` (one for `choice`), the person's own words as `value`.
+    pub ask: Option<AskType>,
 }
 
 /// A value a person fills in with their answer, such as an API key for a connector an agent
@@ -188,21 +200,34 @@ pub struct Answer {
 pub const SIGNED_IN: &str = "Signed in";
 
 impl InputRequest {
-    /// The agent's request for a person to take over its computer, answered by Tuttofare.
+    /// A question with `id` and nothing else set yet.
     #[must_use]
-    pub fn takeover(id: &str, reason: &str, expires_at: i64) -> Self {
+    pub const fn new(id: String) -> Self {
         Self {
-            id: id.to_owned(),
-            kind: InputKind::Takeover,
-            title: reason.to_owned(),
+            id,
+            kind: InputKind::Input,
+            title: String::new(),
             message: None,
             options: Vec::new(),
             placeholder: None,
             prefill: None,
-            expires_at: Some(expires_at),
+            expires_at: None,
             fields: Vec::new(),
             owners_only: false,
             sign_in_connector_id: None,
+            allow_other: false,
+            ask: None,
+        }
+    }
+
+    /// The agent's request for a person to take over its computer, answered by Tuttofare.
+    #[must_use]
+    pub fn takeover(id: &str, reason: &str, expires_at: i64) -> Self {
+        Self {
+            kind: InputKind::Takeover,
+            title: reason.to_owned(),
+            expires_at: Some(expires_at),
+            ..Self::new(id.to_owned())
         }
     }
 
@@ -212,8 +237,14 @@ impl InputRequest {
         if !DIALOG_METHODS.contains(&method) {
             return None;
         }
-        let kind: InputKind = serde_json::from_value(json!(method)).ok()?;
         let text = |key: &str| event[key].as_str().map(str::to_owned);
+        let expires_at = event["timeout"]
+            .as_i64()
+            .map(|timeout| now_millis() + timeout);
+        if let Some(request) = ask::from_pi(event, text("id")?, expires_at) {
+            return Some(request);
+        }
+        let kind: InputKind = serde_json::from_value(json!(method)).ok()?;
         Some(Self {
             id: text("id")?,
             kind,
@@ -227,12 +258,8 @@ impl InputRequest {
             }),
             placeholder: text("placeholder"),
             prefill: text("prefill"),
-            expires_at: event["timeout"]
-                .as_i64()
-                .map(|timeout| now_millis() + timeout),
-            fields: Vec::new(),
-            owners_only: false,
-            sign_in_connector_id: None,
+            expires_at,
+            ..Self::new(String::new())
         })
     }
 }
@@ -242,6 +269,8 @@ impl InputRequest {
 pub enum InputAnswer {
     Value(String),
     Confirmed(bool),
+    /// The options picked for a typed `ask_user` question.
+    Selected(Vec<String>),
     Cancelled,
 }
 
@@ -523,6 +552,7 @@ impl Supervisor {
         id: &str,
         request_id: &str,
         answer: InputAnswer,
+        note: Option<String>,
         fields: BTreeMap<String, String>,
         by: &User,
     ) -> Result<(), AnswerError> {
@@ -531,29 +561,41 @@ impl Supervisor {
             .cloned()
             .ok_or(AnswerError::NotPending)?;
         if lock(&handle.questions).contains_key(request_id) {
+            if note.is_some() {
+                return Err(AnswerError::Mismatch);
+            }
             return answer_own(&handle, request_id, answer, fields);
         }
         if !fields.is_empty() {
             return Err(AnswerError::Mismatch);
         }
-        let kind = lock(&handle.status)
+        let request = lock(&handle.status)
             .pending_input
             .iter()
             .find(|request| request.id == request_id)
-            .map(|request| request.kind)
+            .cloned()
             .ok_or(AnswerError::NotPending)?;
-        if kind == InputKind::Takeover {
-            return self.answer_takeover(&handle, request_id, answer, by);
-        }
-        let (key, value) = match (kind, answer) {
-            (_, InputAnswer::Cancelled) => ("cancelled", Value::Bool(true)),
-            (InputKind::Confirm, InputAnswer::Confirmed(confirmed)) => {
+        let (key, value) = match (request.ask, answer) {
+            (_, InputAnswer::Cancelled)
+                if note.is_none() && request.kind != InputKind::Takeover =>
+            {
+                ("cancelled", Value::Bool(true))
+            }
+            (Some(kind), answer) => (
+                "value",
+                Value::String(ask::reply(&request, kind, answer, note)?),
+            ),
+            (None, _) if note.is_some() => return Err(AnswerError::Mismatch),
+            (None, answer) if request.kind == InputKind::Takeover => {
+                return self.answer_takeover(&handle, request_id, answer, by);
+            }
+            (None, InputAnswer::Confirmed(confirmed)) if request.kind == InputKind::Confirm => {
                 ("confirmed", Value::Bool(confirmed))
             }
-            (InputKind::Confirm, InputAnswer::Value(_)) | (_, InputAnswer::Confirmed(_)) => {
-                return Err(AnswerError::Mismatch);
+            (None, InputAnswer::Value(value)) if request.kind != InputKind::Confirm => {
+                ("value", Value::String(value))
             }
-            (_, InputAnswer::Value(value)) => ("value", Value::String(value)),
+            (None, _) => return Err(AnswerError::Mismatch),
         };
         let process = lock(&handle.process).clone().ok_or(RpcError::Closed)?;
         let response = serde_json::Map::from_iter([(key.to_owned(), value)]);
@@ -605,17 +647,14 @@ impl Supervisor {
     pub async fn ask(&self, id: &str, question: Question) -> Option<Answer> {
         let handle = self.handle(id);
         let request = InputRequest {
-            id: format!("tuttofare-{}", uuid::Uuid::now_v7()),
             kind: InputKind::Select,
             title: question.title,
             message: question.message,
             options: question.options,
-            placeholder: None,
-            prefill: None,
-            expires_at: None,
             fields: question.fields,
             owners_only: question.owners_only,
             sign_in_connector_id: question.sign_in_connector_id,
+            ..InputRequest::new(format!("tuttofare-{}", uuid::Uuid::now_v7()))
         };
         let (answer, answered) = oneshot::channel();
         let mut asked = false;
@@ -697,7 +736,9 @@ impl Supervisor {
     ) -> Result<(), AnswerError> {
         let controls = self.inner.computers.controls();
         let answered = match answer {
-            InputAnswer::Confirmed(_) => return Err(AnswerError::Mismatch),
+            InputAnswer::Confirmed(_) | InputAnswer::Selected(_) => {
+                return Err(AnswerError::Mismatch);
+            }
             InputAnswer::Cancelled => controls.resolve(
                 &handle.id,
                 request_id,
@@ -1264,7 +1305,9 @@ fn answer_own(
     let choice = match answer {
         InputAnswer::Value(value) if options.contains(&value) => Some(value),
         InputAnswer::Cancelled => None,
-        InputAnswer::Value(_) | InputAnswer::Confirmed(_) => return Err(AnswerError::Mismatch),
+        InputAnswer::Value(_) | InputAnswer::Confirmed(_) | InputAnswer::Selected(_) => {
+            return Err(AnswerError::Mismatch);
+        }
     };
     if choice.as_ref() != options.first() {
         fields.clear();
