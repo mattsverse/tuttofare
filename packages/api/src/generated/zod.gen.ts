@@ -24,7 +24,9 @@ export const zAgentSkills = z.object({
 export const zAnswerInputRequest = z.object({
     confirmed: z.nullish(z.boolean()),
     fields: z.optional(z.record(z.string(), z.string())),
+    note: z.nullish(z.string()),
     run_id: z.nullish(z.string()),
+    selected: z.nullish(z.array(z.string())),
     value: z.nullish(z.string())
 });
 
@@ -85,6 +87,16 @@ export const zApproveResponse = z.object({
     approval: zApproval,
     webhook_url: z.nullish(z.string())
 });
+
+/**
+ * The kind of answer a typed `ask_user` question wants.
+ */
+export const zAskType = z.enum([
+    'text',
+    'confirm',
+    'choice',
+    'multi_choice'
+]);
 
 export const zAuthKind = z.enum([
     'none',
@@ -390,6 +402,7 @@ export const zCatalogEntry = z.object({
  */
 export const zInputKind = z.enum([
     'select',
+    'multi_select',
     'confirm',
     'input',
     'editor',
@@ -400,6 +413,8 @@ export const zInputKind = z.enum([
  * A question pi asked through an extension dialog, waiting for a person.
  */
 export const zInputRequest = z.object({
+    allow_other: z.boolean(),
+    ask: z.nullish(zAskType),
     expires_at: z.nullish(z.int()),
     fields: z.array(zInputField),
     id: z.string(),

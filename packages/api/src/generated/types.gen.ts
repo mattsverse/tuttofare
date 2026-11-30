@@ -125,9 +125,18 @@ export type AnswerInputRequest = {
         [key: string]: string;
     };
     /**
+     * A note to go with `confirmed` or `selected`, for a typed question with `allow_other`.
+     */
+    note?: string | null;
+    /**
      * The AG-UI run id the client resumes as; the agent's continued work streams under it.
      */
     run_id?: string | null;
+    /**
+     * The options picked, for a typed `ask_user` question (`ask`): one for `choice`, any for
+     * `multi_choice`.
+     */
+    selected?: Array<string> | null;
     value?: string | null;
 };
 
@@ -193,6 +202,11 @@ export type ApproveResponse = {
     approval: Approval;
     webhook_url?: string | null;
 };
+
+/**
+ * The kind of answer a typed `ask_user` question wants.
+ */
+export type AskType = 'text' | 'confirm' | 'choice' | 'multi_choice';
 
 export type AuthKind = 'none' | 'headers' | 'oauth';
 
@@ -745,12 +759,17 @@ export type InputFormat = 'password' | 'uri';
 /**
  * The kind of answer a question expects.
  */
-export type InputKind = 'select' | 'confirm' | 'input' | 'editor' | 'takeover';
+export type InputKind = 'select' | 'multi_select' | 'confirm' | 'input' | 'editor' | 'takeover';
 
 /**
  * A question pi asked through an extension dialog, waiting for a person.
  */
 export type InputRequest = {
+    /**
+     * The person may add a `note` to their answer, or answer with a `value` in their own words.
+     */
+    allow_other: boolean;
+    ask?: AskType | null;
     /**
      * When pi gives up and answers by itself, in epoch milliseconds.
      */

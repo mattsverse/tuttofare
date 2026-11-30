@@ -1,8 +1,8 @@
 #!/bin/sh
 # A stand-in for `pi --mode rpc` used by tests/agents.rs. It records how it was started, answers
 # the commands the server sends, and exits when told to "crash". "ask" opens a select dialog, and
-# the run settles once the answer arrives. "slow" starts a run that never settles, so the agent stays
-# busy until it is stopped. "describe" and "schedule" call Tuttofare's agent tools,
+# the run settles once the answer arrives; "pick" asks a typed ask_user question the same way.
+# "slow" starts a run that never settles, so the agent stays busy until it is stopped. "describe" and "schedule" call Tuttofare's agent tools,
 # which arrive as an editor dialog the server answers itself; answers are logged to $HOME/answers.
 # "save-skill" calls save_skill the same way. Extension commands ("/…") are logged to
 # $HOME/commands and handled without a run, as pi does. A prompt starting "compact" is left out of
@@ -45,6 +45,10 @@ while IFS= read -r line; do
       printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
       if [ "$message" = "ask" ]; then
         printf '{"type":"extension_ui_request","id":"ui-1","method":"select","title":"Deploy?","options":["Yes","Later"]}\n'
+        continue
+      fi
+      if [ "$message" = "pick" ]; then
+        printf '{"type":"extension_ui_request","id":"ui-2","method":"editor","title":"tuttofare:ask","prefill":"{\\"type\\":\\"multi_choice\\",\\"question\\":\\"Which regions?\\",\\"options\\":[\\"eu\\",\\"us\\",\\"asia\\"],\\"allow_other\\":true}"}\n'
         continue
       fi
       if [ "$message" = "slow" ]; then

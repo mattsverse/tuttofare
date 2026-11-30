@@ -1,6 +1,7 @@
 //! Persistent agents: a database row each, run by the [`Supervisor`] as a pi process.
 
 pub mod agui;
+mod ask;
 mod routes;
 pub mod subagents;
 mod supervisor;

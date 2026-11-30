@@ -137,6 +137,11 @@ pub(super) enum MessageDisposition {
 pub(super) struct AnswerInputRequest {
     pub value: Option<String>,
     pub confirmed: Option<bool>,
+    /// The options picked, for a typed `ask_user` question (`ask`): one for `choice`, any for
+    /// `multi_choice`.
+    pub selected: Option<Vec<String>>,
+    /// A note to go with `confirmed` or `selected`, for a typed question with `allow_other`.
+    pub note: Option<String>,
     /// The question's `fields` filled in, by name. They go with its first option.
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, String>,
@@ -672,16 +677,17 @@ async fn answer_input(
     Json(body): Json<AnswerInputRequest>,
 ) -> ApiResult<StatusCode> {
     let agent = super::get_for(&state.db, &current, &id).await?;
-    let answer = match (body.value, body.confirmed) {
-        (Some(_), Some(_)) => {
+    let answer = match (body.value, body.confirmed, body.selected) {
+        (Some(value), None, None) => InputAnswer::Value(value),
+        (None, Some(confirmed), None) => InputAnswer::Confirmed(confirmed),
+        (None, None, Some(selected)) => InputAnswer::Selected(selected),
+        (None, None, None) if body.note.is_none() => InputAnswer::Cancelled,
+        _ => {
             return Err(ApiError::BadRequest(
                 "invalid_answer",
-                "Send either a value or a confirmation, not both.".into(),
+                "Send one of a value, a confirmation or a selection.".into(),
             ));
         }
-        (Some(value), None) => InputAnswer::Value(value),
-        (None, Some(confirmed)) => InputAnswer::Confirmed(confirmed),
-        (None, None) => InputAnswer::Cancelled,
     };
     // Anyone may dismiss it; only owners may answer it.
     if answer != InputAnswer::Cancelled && state.agents.owners_only(&id, &request_id) {
@@ -699,9 +705,14 @@ async fn answer_input(
     if let Some(run_id) = &run_id {
         state.agents.expect_run(&id, run_id, None);
     }
-    let answered = state
-        .agents
-        .answer(&id, &request_id, answer, body.fields, &current.user);
+    let answered = state.agents.answer(
+        &id,
+        &request_id,
+        answer,
+        body.note,
+        body.fields,
+        &current.user,
+    );
     if let (Some(run_id), Err(_)) = (&run_id, &answered) {
         // The client's resumed run ends with the questions still open, if any, so it keeps
         // showing them (this one, when it was refused) rather than a finished run.

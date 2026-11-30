@@ -55,6 +55,8 @@
           "message": "Deploy now?",
           "metadata": {
             "tuttofare:inputRequest": {
+              "allow_other": false,
+              "ask": null,
               "expires_at": null,
               "fields": [],
               "id": "ui-1",

@@ -109,7 +109,10 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   AG-UI run with an `interrupt` outcome and show up in `status.pending_input` until answered with `POST /api/v1/agents/{id}/input/{request_id}`, the run
   settles, or pi's own `timeout` passes. Every agent gets an `ask_user` tool for this (a pi extension
   written to `home/.pi/agent/extensions/tuttofare-ask-user.ts` at each start, from
-  `apps/server/src/agents/ask_user.ts`). `status.settled_at` is when the agent last finished work.
+  `apps/server/src/agents/ask_user.ts`). With a `type` (`confirm`, `choice`, `multi_choice`, `text`), its
+  question is an `editor` dialog titled `tuttofare:ask` that the supervisor shows as a typed question
+  (`agents/ask.rs`; `status.pending_input` marks it with `ask`, and answers add `selected` and `note`), checks the answer against, and answers
+  with JSON (`{"answer": …}` or `{"selected": […]}`, plus `note`). `status.settled_at` is when the agent last finished work.
 - Profiles: each agent has a `description` and a [DiceBear](https://www.dicebear.com) `avatar` (a style
   from `AvatarStyle` and a seed). The web app draws avatars itself with `@dicebear/core`, loading each style
   on demand; nothing is sent to DiceBear's servers.

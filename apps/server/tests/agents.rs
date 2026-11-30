@@ -17,7 +17,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::{is_state, json_request, test_app};
 use http_body_util::BodyExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -406,4 +406,74 @@ async fn streams_every_agents_status() {
     .unwrap_or_else(|_| panic!("no status for the new agent in {text}"));
     assert!(text.starts_with("event: status\n"), "{text}");
     assert!(text.contains(&format!(r#""agent_id":"{id}""#)), "{text}");
+}
+
+#[tokio::test]
+async fn checks_typed_answers_and_hands_the_agent_json() {
+    let app = test_app().await;
+    let id = app.create_agent().await;
+    app.wait_for(&id, is_state("running")).await;
+
+    app.call(
+        "POST",
+        &format!("/api/v1/agents/{id}/messages"),
+        Some(json!({"message": "pick"})),
+    )
+    .await;
+    let agent = app
+        .wait_for(&id, |status| {
+            status["pending_input"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+        })
+        .await;
+    let question = &agent["status"]["pending_input"][0];
+    assert_eq!(question["kind"], "multi_select");
+    assert_eq!(question["title"], "Which regions?");
+    assert_eq!(question["options"], json!(["eu", "us", "asia"]));
+    assert_eq!(question["allow_other"], true);
+    assert_eq!(question["ask"], "multi_choice");
+
+    let answer = format!("/api/v1/agents/{id}/input/ui-2");
+    for wrong in [
+        json!({"selected": []}),
+        json!({"selected": ["mars"]}),
+        json!({"value": "eu", "confirmed": true}),
+        json!({"note": "only a note"}),
+    ] {
+        let (status, problem) = app.call("POST", &answer, Some(wrong.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        assert_eq!(problem["code"], "invalid_answer", "{wrong}");
+    }
+
+    let (status, _) = app
+        .call(
+            "POST",
+            &answer,
+            Some(json!({"selected": ["asia", "eu"], "note": "eu first"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let path = app.dir.path().join("agents").join(&id).join("home/answers");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let sent: Value = loop {
+        if let Some(line) = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .next()
+        {
+            break serde_json::from_str(line).unwrap();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no answer reached pi"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(sent["id"], "ui-2");
+    let value: Value = serde_json::from_str(sent["value"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        value,
+        json!({"selected": ["eu", "asia"], "note": "eu first"})
+    );
 }
