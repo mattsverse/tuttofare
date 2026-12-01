@@ -7,7 +7,10 @@
 # input back, standing in for the VNC server, and `tuttofare-drive` logs each action to
 # $FAKE_DOCKER_STATE/drive and answers it: screenshots with a tiny image, actions on the ref "gone"
 # with a failure, the end of a Teach recording with a short log and one frame, anything else with
-# "Done.".
+# "Done.". While $FAKE_DOCKER_STATE/slow exists, `exec` waits for it to go first (and adds a
+# line to $FAKE_DOCKER_STATE/waited); while
+# $FAKE_DOCKER_STATE/no-start exists, `start` fails; while $FAKE_DOCKER_STATE/slow-rm exists, `rm`
+# waits for it to go first.
 
 state=${FAKE_DOCKER_STATE:?}
 containers="$state/containers"
@@ -55,11 +58,16 @@ case "$command" in
       echo "Error response from daemon: No such container: $name" >&2
       exit 1
     fi
+    if [ "$command" = start ] && [ -e "$state/no-start" ]; then
+      echo "Error response from daemon: failed to start $name" >&2
+      exit 1
+    fi
     if [ "$command" = start ]; then echo true; else echo false; fi > "$containers/$name/running"
     echo "$name"
     ;;
   rm)
     for name; do :; done
+    while [ -e "$state/slow-rm" ]; do sleep 0.05; done
     echo "rm $name" >> "$state/log"
     if [ ! -d "$containers/$name" ]; then
       echo "Error response from daemon: No such container: $name" >&2
@@ -92,6 +100,10 @@ case "$command" in
     if [ "$(cat "$containers/$name/running" 2>/dev/null)" != true ]; then
       echo "Error response from daemon: container $name is not running" >&2
       exit 1
+    fi
+    if [ -e "$state/slow" ]; then
+      echo "$name" >> "$state/waited"
+      while [ -e "$state/slow" ]; do sleep 0.05; done
     fi
     cd "$containers/$name/root" || exit 1
     if [ "$1" = tuttofare-screen ]; then

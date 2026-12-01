@@ -75,8 +75,9 @@ function AgentView({ agent }: { agent: Agent }) {
       },
       { replace: true },
     )
-  // Sub-agents use their top agent's computer, shown on that agent's page.
-  const computer = useQuery({ ...getComputerOptions({ path: { id: agent.id } }), enabled: !agent.subtask })
+  // Sub-agents use their top agent's computer, shown on that agent's page, unless they have their own.
+  const ownComputer = !agent.subtask || agent.subtask.computer === 'separate'
+  const computer = useQuery({ ...getComputerOptions({ path: { id: agent.id } }), enabled: ownComputer })
   const takeoverPending = agent.status.pending_input.some((request) => request.kind === 'takeover')
 
   const start = useMutation({ ...startAgentMutation(), onSuccess: onAgentChanged })

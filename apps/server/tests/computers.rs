@@ -13,6 +13,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use common::{TestApp, is_state, open_screen, serve, status_of, test_app};
 use serde_json::{Value, json};
@@ -374,13 +376,13 @@ async fn shows_the_desktop_screen() {
         json!({"provider": "docker", "image": "tuttofare-desktop"}),
     )
     .await;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !docker_log(&app)
         .iter()
         .any(|line| line.starts_with("build "))
     {
         assert!(tokio::time::Instant::now() < deadline, "no image build");
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let tag = docker_log(&app)
         .iter()
@@ -426,7 +428,7 @@ async fn shows_the_desktop_screen() {
         .unwrap();
     assert_eq!(app.computers.sweep().await.unwrap(), 0);
     screen.close(None).await.unwrap();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         sqlx::query("UPDATE computers SET last_active_at = 0")
             .execute(app.db.pool())
@@ -439,7 +441,7 @@ async fn shows_the_desktop_screen() {
             tokio::time::Instant::now() < deadline,
             "the box never slept"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -759,4 +761,97 @@ async fn docker_computers_have_no_desktop_url() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(problem["code"], "no_desktop_url");
+}
+
+#[tokio::test]
+async fn a_box_that_never_started_is_still_removed() {
+    let app = test_app().await;
+    let path = |agent: &str| format!("/api/v1/agents/{agent}/computer");
+    let made = |app: &TestApp| {
+        std::fs::read_dir(app.docker_state.join("containers")).map_or(0, Iterator::count)
+    };
+
+    // `docker create` works but the first start fails: the box exists all the same.
+    for delete_agent in [false, true] {
+        let agent = app.create_agent().await;
+        give_computer(&app, &agent, json!({"provider": "docker"})).await;
+        std::fs::write(app.docker_state.join("no-start"), "").unwrap();
+        let (status, _) = app
+            .call("POST", &format!("{}/wake", path(&agent)), None)
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        std::fs::remove_file(app.docker_state.join("no-start")).unwrap();
+        assert_eq!(made(&app), 1);
+
+        let target = if delete_agent {
+            format!("/api/v1/agents/{agent}")
+        } else {
+            path(&agent)
+        };
+        let (status, _) = app.call("DELETE", &target, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(made(&app), 0, "deleting {target} left the box");
+    }
+}
+
+#[tokio::test]
+async fn a_wake_waiting_on_a_deletion_makes_no_box() {
+    let app = test_app().await;
+    let agent = app.create_agent().await;
+    let path = format!("/api/v1/agents/{agent}/computer");
+    give_computer(&app, &agent, json!({"provider": "docker"})).await;
+    app.call("POST", &format!("{path}/wake"), None).await;
+    let made = || std::fs::read_dir(app.docker_state.join("containers")).map_or(0, Iterator::count);
+    assert_eq!(made(), 1);
+
+    // The deletion holds the computer while `docker rm` runs; a wake asked for meanwhile waits.
+    std::fs::write(app.docker_state.join("slow-rm"), "").unwrap();
+    let wake = format!("{path}/wake");
+    let (deleted, woken, ()) = tokio::join!(
+        app.call("DELETE", &path, None),
+        async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            app.call("POST", &wake, None).await
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            std::fs::remove_file(app.docker_state.join("slow-rm")).unwrap();
+        },
+    );
+    assert_eq!(deleted.0, StatusCode::NO_CONTENT);
+    assert_eq!(woken.0, StatusCode::CONFLICT, "{}", woken.1);
+    assert_eq!(made(), 0);
+}
+
+#[tokio::test]
+async fn first_wakes_at_once_make_one_boat_box() {
+    let app = test_app().await;
+    put_boat_key(&app, common::fake_boat::KEY).await;
+    let agent = app.create_agent().await;
+    let path = format!("/api/v1/agents/{agent}/computer");
+    give_computer(&app, &agent, json!({"provider": "boat"})).await;
+
+    let wake = format!("{path}/wake");
+    let (first, second) =
+        tokio::join!(app.call("POST", &wake, None), app.call("POST", &wake, None));
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    let made: Vec<String> = app
+        .boat
+        .log()
+        .into_iter()
+        .filter(|line| line.starts_with("create "))
+        .collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+
+    let (status, _) = app.call("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        app.boat
+            .log()
+            .iter()
+            .any(|line| line.starts_with("delete ")),
+        "{:?}",
+        app.boat.log()
+    );
 }

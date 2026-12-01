@@ -31,7 +31,7 @@ const child: Agent = {
   name: 'Count the files in src and report the total',
   model: root?.dataset.model ?? 'openai/gpt-5',
   avatar: { style: 'bottts-neutral', seed: 'child' },
-  subtask: { parent_id: parent.id, task: 'Count the files', state: 'working' },
+  subtask: { parent_id: parent.id, task: 'Count the files', state: 'working', computer: 'shared' },
 }
 
 const queries = new QueryClient()

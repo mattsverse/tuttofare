@@ -3,7 +3,9 @@
 //!
 //! A sub-agent is an ordinary agent row with a parent (`parent_id`) and a task, run by the same
 //! [`Supervisor`], so people can open its conversation like any other. It shares the working
-//! directory and computer of the agent at the top of its tree, uses its parent's model, instructions
+//! directory and computer of the agent at the top of its tree, unless its parent started it on a
+//! separate computer (see [`outputs`]): then it gets an empty working directory and a fresh
+//! computer of its own, deleted with it. It uses its parent's model, instructions
 //! and connectors unless told otherwise, and gets a smaller tool set: no schedules, watches, profile
 //! changes or messages to other agents, and no questions for the person (the parent orchestrates
 //! it, so it asks the parent with `message_parent`).
@@ -12,11 +14,14 @@
 //! and delivered to the parent as a message. A sub-agent that stays idle for [`IDLE_STOP`] is
 //! stopped; a message from its parent starts it again, and pi resumes its conversation. One that
 //! finished its task and got no new work for [`CLEAN_UP_AFTER`] is deleted with its conversation
-//! (its report stays in the parent's). Failed and cancelled ones stay until someone clears them.
+//! (its report stays in the parent's). Failed and cancelled ones stay until someone clears them,
+//! except failed ones on a separate computer, which go like finished ones.
 //!
 //! Only [`MAX_DEPTH`] levels are allowed today. Nothing else assumes one level: ancestors are found
-//! by walking `parent_id`, the shared directory and computer belong to the root, and stopping or
-//! deleting an agent reaches all its descendants.
+//! by walking `parent_id`, the shared directory and computer belong to the nearest agent that has
+//! its own, and stopping or deleting an agent reaches all its descendants.
+
+mod outputs;
 
 use std::time::Duration;
 
@@ -24,8 +29,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AgentFields, AgentRecord, Avatar, DesiredState, RunState, Supervisor, TaskState, agui,
+    AgentFields, AgentRecord, Avatar, DesiredState, RunState, SubagentComputer, Supervisor,
+    TaskState, agui,
 };
+use crate::computers::{DEFAULT_AUTO_SLEEP_MINUTES, NewComputer};
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
 use crate::runtime::Streaming;
@@ -45,6 +52,12 @@ const SWEEP_EVERY: Duration = Duration::from_mins(1);
 pub const PARENT_EXTENSION: &str = include_str!("subagent_tools.ts");
 /// The pi extension with `message_parent`, for sub-agents.
 pub const CHILD_EXTENSION: &str = include_str!("parent_tools.ts");
+/// How many sub-agents on a separate computer one agent may have at once, stopped ones included:
+/// each keeps its computer until it is deleted.
+pub const MAX_SEPARATE_COMPUTERS: usize = 3;
+/// Held from counting an agent's sub-agents on a separate computer to adding one, so parallel
+/// spawns cannot both take the last place.
+static SEPARATE_SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How long a message waits for its recipient to finish starting.
 const START_WAIT: Duration = Duration::from_secs(30);
@@ -60,8 +73,9 @@ const MAX_WALK: usize = 16;
 pub struct Place {
     /// 0 for an agent a person made, 1 for its sub-agents, and so on.
     pub depth: usize,
-    /// The agent at the top: its working directory and computer are shared by the whole tree.
-    pub root_id: String,
+    /// The agent whose working directory and computer this one uses: itself when a person made it
+    /// or it runs on a separate computer, else the nearest such ancestor.
+    pub home_id: String,
 }
 
 impl Place {
@@ -84,7 +98,8 @@ impl Place {
 /// When the database cannot be read.
 pub async fn place(db: &Db, agent: &AgentRecord) -> ApiResult<Place> {
     let mut depth = 0;
-    let mut root_id = agent.id.clone();
+    let mut home_id = has_own_home(agent).then(|| agent.id.clone());
+    let mut top_id = agent.id.clone();
     let mut parent_id = agent
         .subtask
         .as_ref()
@@ -97,10 +112,31 @@ pub async fn place(db: &Db, agent: &AgentRecord) -> ApiResult<Place> {
         let Some(parent) = super::get(db, &id).await? else {
             break;
         };
+        if home_id.is_none() && has_own_home(&parent) {
+            home_id = Some(parent.id.clone());
+        }
         parent_id = parent.subtask.map(|subtask| subtask.parent_id);
-        root_id = parent.id;
+        top_id = parent.id;
     }
-    Ok(Place { depth, root_id })
+    Ok(Place {
+        depth,
+        home_id: home_id.unwrap_or(top_id),
+    })
+}
+
+/// Whether the agent has a working directory and computer of its own rather than an ancestor's.
+fn has_own_home(agent: &AgentRecord) -> bool {
+    agent
+        .subtask
+        .as_ref()
+        .is_none_or(|subtask| subtask.computer == SubagentComputer::Separate)
+}
+
+fn is_separate(agent: &AgentRecord) -> bool {
+    agent
+        .subtask
+        .as_ref()
+        .is_some_and(|subtask| subtask.computer == SubagentComputer::Separate)
 }
 
 /// The agent's sub-agents, their sub-agents and so on, deepest first.
@@ -175,15 +211,23 @@ pub async fn delete_descendants(agents: &Supervisor, id: &str) -> ApiResult<()> 
     Ok(())
 }
 
-/// Stops one agent and deletes its row and files. Its sub-agents go with the row.
+/// Stops one agent and deletes its row, files and computer. Its sub-agents go with the row.
 ///
 /// # Errors
 ///
-/// When the database cannot be written or its files deleted.
+/// When the database cannot be written, its files deleted, or its computer removed. The row stays
+/// when the computer could not be removed, so a later try (such as the next sweep) removes both.
 pub async fn delete(agents: &Supervisor, id: &str) -> ApiResult<()> {
     agents.stop(id).await;
+    agents.computers().destroy(id).await?;
     super::delete(agents.db(), id).await?;
+    outputs::forget(id);
     agents.forget(id).await.map_err(ApiError::internal)
+}
+
+/// Forgets what Tuttofare keeps in memory about a deleted sub-agent's copied outputs.
+pub fn forget_outputs(id: &str) {
+    outputs::forget(id);
 }
 
 /// What the parent passes to `spawn_subagent`.
@@ -193,6 +237,8 @@ pub struct SpawnParams {
     pub prompt: String,
     pub name: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub computer: SubagentComputer,
 }
 
 fn refuse(detail: impl Into<String>) -> ApiError {
@@ -263,6 +309,14 @@ pub async fn spawn(
     }
     let prompt = check_message(&params.prompt)?.to_owned();
     check_room(agents, parent).await?;
+    let (computer, reserved) = match params.computer {
+        SubagentComputer::Shared => (None, None),
+        SubagentComputer::Separate => {
+            let reserved = SEPARATE_SPAWN.lock().await;
+            let computer = separate_computer(agents, parent, place).await?;
+            (Some(computer), Some(reserved))
+        }
+    };
     let db = agents.db();
     let (model, warning) = pick_model(agents, parent, params.model).await?;
     let name = match params.name.as_deref().map(str::trim) {
@@ -281,7 +335,23 @@ pub async fn spawn(
         max_subagents: super::DEFAULT_MAX_SUBAGENTS,
         subagent_model: None,
     };
-    let child = super::create_subagent(db, &parent.space_id, fields, &parent.id, task).await?;
+    let child = super::create_subagent(
+        db,
+        &parent.space_id,
+        fields,
+        &parent.id,
+        task,
+        params.computer,
+    )
+    .await?;
+    // Counted from here on.
+    drop(reserved);
+    if let Some(computer) = computer
+        && let Err(error) = agents.computers().create(&child.id, computer).await
+    {
+        super::delete(db, &child.id).await?;
+        return Err(error);
+    }
     crate::connectors::copy_agent_connectors(db, &parent.id, &child.id).await?;
     crate::skills::copy_agent_skills(db, &parent.id, &child.id).await?;
     agents.start(&child.id).await;
@@ -311,10 +381,61 @@ pub async fn spawn(
         "task": task,
         "model": child.model,
         "state": TaskState::Working,
+        "computer": params.computer,
         "warning": warning,
         "note": "It works on its own. Its report arrives as a message when it finishes; keep working meanwhile.",
     });
     Ok(result)
+}
+
+/// The computer a sub-agent on a separate computer gets: one like the parent's (same provider, image
+/// and auto-sleep), else one on the space's default provider and image.
+///
+/// # Errors
+///
+/// When the parent has [`MAX_SEPARATE_COMPUTERS`] already, or no provider is available.
+async fn separate_computer(
+    agents: &Supervisor,
+    parent: &AgentRecord,
+    place: &Place,
+) -> ApiResult<NewComputer> {
+    let separate = super::children(agents.db(), &parent.id)
+        .await?
+        .iter()
+        .filter(|child| is_separate(child))
+        .count();
+    if separate >= MAX_SEPARATE_COMPUTERS {
+        return Err(refuse(format!(
+            "You already have {MAX_SEPARATE_COMPUTERS} sub-agents on a separate computer, the \
+             limit. Give one of them the work with message_subagent, start this one on your \
+             computer, or wait: a finished one is deleted with its computer {} minutes after its \
+             report. Stopped ones keep theirs until the person clears them.",
+            CLEAN_UP_AFTER.as_secs() / 60
+        )));
+    }
+    let computers = agents.computers();
+    let new = match computers.settings(&place.home_id).await? {
+        Some(settings) => settings,
+        None => NewComputer {
+            provider: computers.default_provider(&parent.space_id).await?,
+            image: None,
+            auto_sleep_minutes: DEFAULT_AUTO_SLEEP_MINUTES,
+        },
+    };
+    let info = computers
+        .provider_info(new.provider, &parent.space_id)
+        .await?;
+    if !info.available {
+        return Err(ApiError::Unavailable(
+            "computer_unavailable",
+            format!(
+                "No separate computer: {} is not available ({}).",
+                info.name,
+                info.detail.unwrap_or_default()
+            ),
+        ));
+    }
+    Ok(new)
 }
 
 /// Heads a sub-agent's first message when it could not start on the sub-agent model the person
@@ -377,6 +498,7 @@ pub async fn list(agents: &Supervisor, parent: &AgentRecord) -> ApiResult<Value>
                     "name": child.name,
                     "task": subtask.map(|subtask| subtask.task.as_str()),
                     "state": subtask.map(|subtask| subtask.state),
+                    "computer": subtask.map(|subtask| subtask.computer),
                     "running": child.desired_state == DesiredState::Running,
                     "busy": status.busy,
                     "error": status.last_error.filter(|_| status.state == RunState::Backoff),
@@ -431,7 +553,7 @@ pub async fn message_child(
         super::set_desired_state(db, &child.id, DesiredState::Running).await?;
         agents.start(&child.id).await;
     }
-    super::set_task_state(db, &child.id, TaskState::Working, None, None).await?;
+    super::assign_task(db, &child.id).await?;
     let text = format!(
         "[message from your parent agent \"{}\"]\n{message}",
         parent.name
@@ -522,15 +644,21 @@ fn clip(mut text: String) -> String {
     text
 }
 
-/// Called whenever an agent settles, with pi's history when it could be read. For sub-agents,
-/// records the report, delivers it to the parent and schedules the idle stop.
-pub async fn settled(agents: Supervisor, id: String, history: Option<Vec<Value>>) {
-    if let Err(error) = report(&agents, &id, history.as_deref()).await {
+/// Called whenever an agent settles, with when (epoch milliseconds) and pi's history when it could
+/// be read. For sub-agents, records the report, delivers it to the parent and schedules the idle
+/// stop.
+pub async fn settled(agents: Supervisor, id: String, at: i64, history: Option<Vec<Value>>) {
+    if let Err(error) = report(&agents, &id, at, history.as_deref()).await {
         tracing::warn!(agent = %id, %error, "could not report a sub-agent's work");
     }
 }
 
-async fn report(agents: &Supervisor, id: &str, history: Option<&[Value]>) -> ApiResult<()> {
+async fn report(
+    agents: &Supervisor,
+    id: &str,
+    settled_at: i64,
+    history: Option<&[Value]>,
+) -> ApiResult<()> {
     let db = agents.db();
     let Some(child) = super::get(db, id).await? else {
         return Ok(());
@@ -543,17 +671,25 @@ async fn report(agents: &Supervisor, id: &str, history: Option<&[Value]>) -> Api
         return Ok(());
     }
     let (text, failed) = history.and_then(last_reply).unwrap_or_default();
-    let text = clip(if text.trim().is_empty() {
+    let mut text = clip(if text.trim().is_empty() {
         "(It ended without a final message.)".to_owned()
     } else {
         text.trim().to_owned()
     });
+    add_outputs(agents, &child, settled_at, &mut text).await;
     let state = if failed {
         TaskState::Failed
     } else {
         TaskState::Done
     };
-    super::set_task_state(db, id, state, Some(&text), Some(now_millis())).await?;
+    // Collecting outputs can take minutes. One stopped meanwhile stays cancelled, unreported. One
+    // given new work meanwhile stays working on it: the report of what it finished still goes to
+    // the parent, but does not mark the new work done.
+    if !super::finish_task(db, id, settled_at, state, &text).await?
+        && gone_or_cancelled(db, id).await?
+    {
+        return Ok(());
+    }
     let verb = if failed { "failed" } else { "finished" };
     let message = format!(
         "[sub-agent \"{}\" ({}) {verb}: {}]\n{text}",
@@ -566,7 +702,54 @@ async fn report(agents: &Supervisor, id: &str, history: Option<&[Value]>) -> Api
     Ok(())
 }
 
-/// Marks a sub-agent failed and tells its parent why.
+/// Copies a sub-agent's `outputs/` to its parent's working directory when it runs on a separate
+/// computer, and adds what happened to its report.
+async fn add_outputs(agents: &Supervisor, child: &AgentRecord, at: i64, report: &mut String) {
+    let Some(subtask) = child.subtask.as_ref().filter(|_| is_separate(child)) else {
+        return;
+    };
+    let note = match super::get(agents.db(), &subtask.parent_id).await {
+        Ok(Some(parent)) => match place(agents.db(), &parent).await {
+            Ok(place) => outputs::collect(agents, child, &place.home_id, at).await,
+            Err(error) => outputs::failed(child, &error.to_string()),
+        },
+        Ok(None) => return,
+        Err(error) => outputs::failed(child, &error.to_string()),
+    };
+    report.push_str("\n\n");
+    report.push_str(&note);
+}
+
+/// Called when an agent's pi exited on its own.
+///
+/// A sub-agent on a separate computer that was working fails, as if its run ended in an error,
+/// rather than resuming: its parent hears of it and its computer is deleted with it.
+pub async fn crashed(agents: Supervisor, id: String) {
+    let separate = super::get(agents.db(), &id)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|agent| is_separate(&agent));
+    if !separate {
+        return;
+    }
+    let error = agents.status(&id).last_error.unwrap_or_default();
+    let error = format!("It crashed: {error}");
+    if let Err(failure) = fail(&agents, &id, &error).await {
+        tracing::warn!(agent = %id, %failure, "could not report a crashed sub-agent");
+    }
+}
+
+/// Whether the sub-agent was deleted or stopped (cancelled).
+async fn gone_or_cancelled(db: &Db, id: &str) -> ApiResult<bool> {
+    Ok(super::get(db, id)
+        .await?
+        .and_then(|child| child.subtask)
+        .is_none_or(|subtask| subtask.state == TaskState::Cancelled))
+}
+
+/// Marks a working sub-agent failed and tells its parent why. Does nothing when it is not
+/// working, such as when its failure was already reported.
 async fn fail(agents: &Supervisor, id: &str, error: &str) -> ApiResult<()> {
     let db = agents.db();
     let Some(child) = super::get(db, id).await? else {
@@ -575,9 +758,21 @@ async fn fail(agents: &Supervisor, id: &str, error: &str) -> ApiResult<()> {
     let Some(subtask) = &child.subtask else {
         return Ok(());
     };
-    super::set_task_state(db, id, TaskState::Failed, Some(error), Some(now_millis())).await?;
+    let failed_at = now_millis();
+    if !super::claim_failure(db, id, failed_at).await? {
+        return Ok(());
+    }
     super::set_desired_state(db, id, DesiredState::Stopped).await?;
     agents.stop(id).await;
+    let mut error = error.to_owned();
+    add_outputs(agents, &child, failed_at, &mut error).await;
+    // As for a report: new work given while the outputs were collected stays working, and one
+    // stopped meanwhile stays cancelled, unreported.
+    if !super::finish_task(db, id, failed_at, TaskState::Failed, &error).await?
+        && gone_or_cancelled(db, id).await?
+    {
+        return Ok(());
+    }
     let message = format!(
         "[sub-agent \"{}\" ({}) failed: {}]\n{error}",
         child.name, child.id, subtask.task
@@ -615,9 +810,17 @@ pub async fn sweep(agents: &Supervisor, after: Duration) -> ApiResult<usize> {
         if agents.status(&id).busy {
             continue;
         }
-        delete_descendants(agents, &id).await?;
-        delete(agents, &id).await?;
-        deleted += 1;
+        // One that cannot go now (its computer could not be removed) is tried again next time.
+        let outcome = match delete_descendants(agents, &id).await {
+            Ok(()) => delete(agents, &id).await,
+            failed => failed,
+        };
+        match outcome {
+            Ok(()) => deleted += 1,
+            Err(error) => {
+                tracing::warn!(agent = %id, %error, "could not delete a finished sub-agent");
+            }
+        }
     }
     Ok(deleted)
 }
@@ -643,7 +846,24 @@ fn schedule_idle_stop(agents: &Supervisor, id: &str) {
 
 /// Text added to a sub-agent's system prompt.
 #[must_use]
-pub fn instructions(parent: &AgentRecord, task: &str) -> String {
+pub fn instructions(parent: &AgentRecord, task: &str, computer: SubagentComputer) -> String {
+    let place = match computer {
+        SubagentComputer::Shared => format!(
+            "- Your working directory (and computer, if you have one) is shared with \"{}\" and \
+               its other sub-agents: change only what your task needs.",
+            parent.name
+        ),
+        SubagentComputer::Separate => format!(
+            "- You run on a separate computer of your own, deleted with you: do all your work there \
+               with the computer tools. It starts empty and you cannot reach the files of \
+               \"{parent}\", so fetch what you need yourself (git clone, downloads, connectors).\n\
+             - Put the files \"{parent}\" should get in `/root/{dir}/` on your computer. Each \
+               report copies that folder to \"{parent}\"'s working directory, replacing the \
+               previous copy; nothing else comes back.",
+            parent = parent.name,
+            dir = outputs::DIR,
+        ),
+    };
     format!(
         "## You are a sub-agent\n\n\
          The agent \"{parent}\" started you for one task: {task}\n\n\
@@ -653,8 +873,7 @@ pub fn instructions(parent: &AgentRecord, task: &str) -> String {
            announce it with message_parent.\n\
          - If you cannot continue without a decision, call message_parent with the question and end \
            your turn; the answer arrives as a new message.\n\
-         - Your working directory (and computer, if you have one) is shared with \"{parent}\" and \
-           its other sub-agents: change only what your task needs.",
+         {place}",
         parent = parent.name,
     )
 }

@@ -813,6 +813,11 @@ export const zStopTeachRequest = z.object({
     session: z.nullish(z.string())
 });
 
+/**
+ * Where a sub-agent works.
+ */
+export const zSubagentComputer = z.enum(['shared', 'separate']);
+
 export const zTakeControlRequest = z.object({
     active: z.nullish(z.boolean()),
     renew: z.nullish(z.boolean())
@@ -832,6 +837,7 @@ export const zTaskState = z.enum([
  * What makes an agent a sub-agent: its parent and the task it was started for.
  */
 export const zSubtask = z.object({
+    computer: zSubagentComputer,
     finished_at: z.nullish(z.int()),
     parent_id: z.string(),
     result: z.nullish(z.string()),

@@ -532,3 +532,623 @@ async fn a_sub_agent_model_without_its_key_falls_back() {
         format!("[model fallback: {warning}]\ngo")
     );
 }
+
+async fn spawn_separate(app: &TestApp, parent: &str, task: &str, prompt: &str) -> Value {
+    tool(
+        app,
+        parent,
+        json!({"tool": "spawn_subagent", "params": {"task": task, "prompt": prompt, "computer": "separate"}}),
+    )
+    .await
+}
+
+/// The fake docker's containers, by name.
+fn containers(app: &TestApp) -> Vec<String> {
+    std::fs::read_dir(app.docker_state.join("containers")).map_or_default(|dir| {
+        dir.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+/// Runs a command on the agent's computer, waking it (and making its box) first.
+async fn run_on_computer(app: &TestApp, agent: &str, command: &str) {
+    let ran = tool(
+        app,
+        agent,
+        json!({"tool": "computer_run", "params": {"command": command}}),
+    )
+    .await;
+    assert_eq!(ran["result"]["exit_code"], 0, "{ran}");
+}
+
+#[tokio::test]
+async fn separate_subagents_get_their_own_computer_and_hand_back_outputs() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let work = |agent: &str| app.dir.path().join("agents").join(agent).join("work");
+
+    let spawned = spawn_separate(&app, &parent, "Build it", "quick").await;
+    assert_eq!(spawned["ok"], true, "{spawned}");
+    assert_eq!(spawned["result"]["computer"], "separate");
+    let child = spawned["result"]["id"].as_str().unwrap().to_owned();
+
+    // A fresh computer on the default provider and image, and a working directory of its own.
+    let (_, computer) = app
+        .call("GET", &format!("/api/v1/agents/{child}/computer"), None)
+        .await;
+    assert_eq!(computer["computer"]["provider"], "docker", "{computer}");
+    assert_eq!(computer["computer"]["image"], "ubuntu:24.04");
+    let (_, parent_computer) = app
+        .call("GET", &format!("/api/v1/agents/{parent}/computer"), None)
+        .await;
+    assert!(parent_computer["computer"].is_null());
+    app.wait_for_prompts(&child, 1).await;
+    let extensions = home(&app, &child).join(".pi/agent/extensions");
+    assert!(extensions.join("tuttofare-computer.ts").exists());
+    assert!(extensions.join("tuttofare-parent.ts").exists());
+    assert!(!extensions.join("tuttofare-subagents.ts").exists());
+    let instructions = std::fs::read_to_string(home(&app, &child).join("instructions.md")).unwrap();
+    assert!(instructions.contains("separate computer"), "{instructions}");
+    // pi's own file and shell tools would reach the parent's files on this server: it works only
+    // through its tools, on its computer.
+    let args = |agent: &str| std::fs::read_to_string(home(&app, agent).join("args")).unwrap();
+    assert!(
+        args(&child).contains("--no-builtin-tools"),
+        "{}",
+        args(&child)
+    );
+    assert!(!args(&parent).contains("--no-builtin-tools"));
+    assert!(work(&child).is_dir());
+
+    // Its first report has nothing to hand back.
+    let reports = app.wait_for_prompts(&parent, 1).await;
+    let report = prompt_text(&reports[0]);
+    assert!(report.contains("It left nothing in outputs/"), "{report}");
+
+    // Files in outputs/ on its computer come back with each report.
+    run_on_computer(
+        &app,
+        &child,
+        "mkdir -p outputs/data && echo done > outputs/report.md && echo 1,2 > outputs/data/a.csv",
+    )
+    .await;
+    let sent = tool(
+        &app,
+        &parent,
+        json!({"tool": "message_subagent", "params": {"id": child, "message": "again"}}),
+    )
+    .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    let reports = app.wait_for_prompts(&parent, 2).await;
+    let report = prompt_text(&reports[1]);
+    let short = &child[child.len() - 8..];
+    let folder = format!("build-it-{short}");
+    assert!(
+        report.contains(&format!("copied to subagents/{folder}/")),
+        "{report}"
+    );
+    let copy = work(&parent).join("subagents").join(&folder);
+    assert_eq!(
+        std::fs::read_to_string(copy.join("report.md")).unwrap(),
+        "done\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.join("data/a.csv")).unwrap(),
+        "1,2\n"
+    );
+    let listed = wait_for_subagent(&app, &parent, &child, |child| {
+        child["subtask"]["state"] == "done"
+    })
+    .await;
+    assert_eq!(listed["subtask"]["computer"], "separate");
+    assert!(
+        listed["subtask"]["result"]
+            .as_str()
+            .unwrap()
+            .contains("copied to subagents/")
+    );
+
+    // The computer goes with the sub-agent. While the provider cannot remove it, the sub-agent
+    // stays, so the next sweep tries again.
+    assert_eq!(containers(&app).len(), 1);
+    std::fs::write(app.docker_state.join("down"), "").unwrap();
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        0
+    );
+    let (status, _) = app
+        .call("GET", &format!("/api/v1/agents/{child}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::remove_file(app.docker_state.join("down")).unwrap();
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        1
+    );
+    assert_eq!(containers(&app), Vec::<String>::new());
+    let (status, _) = app
+        .call("GET", &format!("/api/v1/agents/{child}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!app.dir.path().join("agents").join(&child).exists());
+    // What it handed back stays with the parent.
+    assert!(copy.join("report.md").exists());
+}
+
+#[tokio::test]
+async fn separate_computers_are_capped_and_never_left_behind() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+
+    // One fails: it is cleaned up like a finished one, computer and all.
+    let failed = spawn_separate(&app, &parent, "Fails", "fail").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait_for_subagent(&app, &parent, &failed, |child| {
+        child["subtask"]["state"] == "failed"
+    })
+    .await;
+    run_on_computer(&app, &failed, "true").await;
+    // One is stopped: it keeps its computer.
+    let stopped = spawn_separate(&app, &parent, "Stopped", "slow").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_for_prompts(&stopped, 1).await;
+    run_on_computer(&app, &stopped, "true").await;
+    tool(
+        &app,
+        &parent,
+        json!({"tool": "stop_subagent", "params": {"id": stopped}}),
+    )
+    .await;
+    // One is still working.
+    let working = spawn_separate(&app, &parent, "Working", "slow").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_for_prompts(&working, 1).await;
+    run_on_computer(&app, &working, "true").await;
+    assert_eq!(containers(&app).len(), 3);
+
+    // A fourth separate computer is refused, without a new sub-agent, also when several are
+    // asked for at once; shared ones still start.
+    let (refused, also_refused) = tokio::join!(
+        spawn_separate(&app, &parent, "Fourth", "quick"),
+        spawn_separate(&app, &parent, "Fifth", "quick"),
+    );
+    assert_eq!(also_refused["ok"], false, "{also_refused}");
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("3 sub-agents on a separate computer"),
+        "{refused}"
+    );
+    let (_, children) = app
+        .call("GET", &format!("/api/v1/agents/{parent}/subagents"), None)
+        .await;
+    assert_eq!(children.as_array().unwrap().len(), 3);
+    let shared = spawn(&app, &parent, "Shared", "quick").await;
+    assert_eq!(shared["ok"], true, "{shared}");
+    assert_eq!(shared["result"]["computer"], "shared");
+    let shared = shared["result"]["id"].as_str().unwrap();
+    wait_for_subagent(&app, &parent, shared, |child| {
+        child["subtask"]["state"] == "done"
+    })
+    .await;
+
+    // The sweep takes the failed one (and the finished shared one), not the stopped one.
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        2
+    );
+    let (status, _) = app
+        .call("GET", &format!("/api/v1/agents/{failed}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(containers(&app).len(), 2);
+    let (status, _) = app
+        .call("GET", &format!("/api/v1/agents/{stopped}/computer"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Deleting one directly while its computer cannot be removed keeps it, to try again.
+    std::fs::write(app.docker_state.join("down"), "").unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{stopped}"), None)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = app
+        .call("GET", &format!("/api/v1/agents/{stopped}/computer"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::remove_file(app.docker_state.join("down")).unwrap();
+
+    // Deleting the parent takes the rest.
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{parent}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(containers(&app), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_separate_computer_needs_a_provider() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    std::fs::create_dir_all(&app.docker_state).unwrap();
+    std::fs::write(app.docker_state.join("down"), "").unwrap();
+
+    let refused = spawn_separate(&app, &parent, "Isolated", "quick").await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    let (_, children) = app
+        .call("GET", &format!("/api/v1/agents/{parent}/subagents"), None)
+        .await;
+    assert_eq!(children.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_crashed_separate_subagent_fails_and_goes_with_its_computer() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Risky", "slow").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_for_prompts(&child, 1).await;
+    run_on_computer(&app, &child, "true").await;
+
+    // pi dies in the middle of its task: rather than resuming, it fails and its parent hears.
+    app.call(
+        "POST",
+        &format!("/api/v1/agents/{child}/messages"),
+        Some(json!({"message": "crash"})),
+    )
+    .await;
+    let failed = wait_for_subagent(&app, &parent, &child, |child| {
+        child["subtask"]["state"] == "failed" && child["desired_state"] == "stopped"
+    })
+    .await;
+    assert!(failed["subtask"]["finished_at"].is_i64());
+    let reports = app.wait_for_prompts(&parent, 1).await;
+    let report = prompt_text(&reports[0]);
+    assert!(
+        report.starts_with(&format!(
+            "[sub-agent \"Risky\" ({child}) failed: Risky]\nIt crashed"
+        )),
+        "{report}"
+    );
+    assert!(report.contains("It left nothing in outputs/"), "{report}");
+
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        1
+    );
+    assert_eq!(containers(&app), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn parallel_spawns_respect_the_separate_computer_cap() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+
+    // pi runs sibling tool calls at once.
+    let tasks: Vec<String> = (0..4).map(|n| format!("Worker {n}")).collect();
+    let spawned = futures_util::future::join_all(
+        tasks
+            .iter()
+            .map(|task| spawn_separate(&app, &parent, task, "slow")),
+    )
+    .await;
+    let started = spawned.iter().filter(|answer| answer["ok"] == true).count();
+    assert_eq!(started, 3, "{spawned:?}");
+    let (_, children) = app
+        .call("GET", &format!("/api/v1/agents/{parent}/subagents"), None)
+        .await;
+    assert_eq!(children.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_subagent_stopped_while_its_outputs_are_collected_stays_stopped() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Slow copy", "quick").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_for_prompts(&parent, 1).await;
+    run_on_computer(&app, &child, "mkdir -p outputs && echo x > outputs/a.txt").await;
+
+    // Its next report waits on its computer; the parent stops it meanwhile.
+    std::fs::write(app.docker_state.join("slow"), "").unwrap();
+    tool(
+        &app,
+        &parent,
+        json!({"tool": "message_subagent", "params": {"id": child, "message": "again"}}),
+    )
+    .await;
+    app.wait_for_prompts(&child, 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped = tool(
+        &app,
+        &parent,
+        json!({"tool": "stop_subagent", "params": {"id": child}}),
+    )
+    .await;
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    std::fs::remove_file(app.docker_state.join("slow")).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The late report neither undoes the stop nor reaches the parent, and the sweep keeps it.
+    let listed = wait_for_subagent(&app, &parent, &child, |_| true).await;
+    assert_eq!(listed["subtask"]["state"], "cancelled", "{listed}");
+    assert_eq!(app.wait_for_prompts(&parent, 1).await.len(), 1);
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        0
+    );
+    assert_eq!(containers(&app).len(), 1);
+}
+
+/// Makes the agent's box, letting `docker create` work but its first start fail.
+async fn make_box_that_cannot_start(app: &TestApp, agent: &str) {
+    std::fs::write(app.docker_state.join("no-start"), "").unwrap();
+    let ran = tool(
+        app,
+        agent,
+        json!({"tool": "computer_run", "params": {"command": "true"}}),
+    )
+    .await;
+    assert_eq!(ran["ok"], false, "{ran}");
+    assert_eq!(containers(app).len(), 1);
+}
+
+#[tokio::test]
+async fn a_box_that_never_started_goes_with_its_parent() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Never starts", "slow").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    make_box_that_cannot_start(&app, &child).await;
+
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{parent}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(containers(&app), Vec::<String>::new());
+    let log = std::fs::read_to_string(app.docker_state.join("log")).unwrap();
+    assert!(log.contains("rm tuttofare-computer-"), "{log}");
+}
+
+#[tokio::test]
+async fn a_box_that_never_started_goes_with_its_subagent() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Never starts", "slow").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    make_box_that_cannot_start(&app, &child).await;
+
+    // While the box cannot be removed, the sub-agent stays to try again.
+    std::fs::write(app.docker_state.join("down"), "").unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{child}"), None)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(app.docker_state.join("down")).unwrap();
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{child}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(containers(&app), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_late_report_does_not_end_new_work() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Twice", "quick").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let first = wait_for_subagent(&app, &parent, &child, |child| {
+        child["subtask"]["state"] == "done"
+    })
+    .await;
+    run_on_computer(&app, &child, "mkdir -p outputs && echo x > outputs/a.txt").await;
+
+    // Its next report waits on its computer while the parent gives it new work.
+    std::fs::write(app.docker_state.join("slow"), "").unwrap();
+    let message = |text: &str| {
+        tool(
+            &app,
+            &parent,
+            json!({"tool": "message_subagent", "params": {"id": child, "message": text}}),
+        )
+    };
+    message("again").await;
+    app.wait_for_prompts(&child, 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    message("ask").await;
+    app.wait_for(&child, |status| {
+        status["pending_input"]
+            .as_array()
+            .is_some_and(|pending| !pending.is_empty())
+    })
+    .await;
+    std::fs::remove_file(app.docker_state.join("slow")).unwrap();
+
+    // The late report reaches the parent but leaves the new work running, uncounted for cleanup.
+    let reports = app.wait_for_prompts(&parent, 2).await;
+    assert!(
+        prompt_text(&reports[1]).contains("echo:"),
+        "{}",
+        prompt_text(&reports[1])
+    );
+    let (_, now) = app
+        .call("GET", &format!("/api/v1/agents/{child}"), None)
+        .await;
+    assert_eq!(now["subtask"]["state"], "working", "{now}");
+    assert_eq!(now["status"]["busy"], true);
+    assert_eq!(
+        now["subtask"]["finished_at"],
+        first["subtask"]["finished_at"]
+    );
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        0
+    );
+
+    // The new work's own report ends it as usual.
+    let (status, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/agents/{child}/input/ui-1"),
+            Some(json!({"value": "Yes"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let done = wait_for_subagent(&app, &parent, &child, |child| {
+        child["subtask"]["state"] == "done"
+    })
+    .await;
+    assert!(
+        done["subtask"]["finished_at"].as_i64() > first["subtask"]["finished_at"].as_i64(),
+        "{done}"
+    );
+    app.wait_for_prompts(&parent, 3).await;
+}
+
+#[tokio::test]
+async fn a_late_failure_does_not_end_new_work() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Fragile", "slow").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_for_prompts(&child, 1).await;
+    run_on_computer(&app, &child, "mkdir -p outputs && echo x > outputs/a.txt").await;
+
+    // pi dies; its failure waits on its computer for the outputs while the parent gives new work.
+    std::fs::write(app.docker_state.join("slow"), "").unwrap();
+    app.call(
+        "POST",
+        &format!("/api/v1/agents/{child}/messages"),
+        Some(json!({"message": "crash"})),
+    )
+    .await;
+    wait_for_subagent(&app, &parent, &child, |child| {
+        child["subtask"]["state"] == "failed" && child["desired_state"] == "stopped"
+    })
+    .await;
+    let sent = tool(
+        &app,
+        &parent,
+        json!({"tool": "message_subagent", "params": {"id": child, "message": "ask"}}),
+    )
+    .await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    app.wait_for(&child, |status| {
+        status["pending_input"]
+            .as_array()
+            .is_some_and(|pending| !pending.is_empty())
+    })
+    .await;
+    std::fs::remove_file(app.docker_state.join("slow")).unwrap();
+
+    // The failure still reaches the parent, but the new work stays running, out of cleanup's way.
+    let reports = app.wait_for_prompts(&parent, 1).await;
+    assert!(
+        prompt_text(&reports[0]).contains("It crashed"),
+        "{}",
+        prompt_text(&reports[0])
+    );
+    let (_, now) = app
+        .call("GET", &format!("/api/v1/agents/{child}"), None)
+        .await;
+    assert_eq!(now["subtask"]["state"], "working", "{now}");
+    assert_eq!(now["status"]["busy"], true);
+    assert_eq!(
+        subagents::sweep(&app.agents, Duration::ZERO).await.unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn overlapping_reports_copy_outputs_one_at_a_time() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+    let child = spawn_separate(&app, &parent, "Busy", "quick").await["result"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_for_prompts(&parent, 1).await;
+    run_on_computer(
+        &app,
+        &child,
+        "mkdir -p outputs/deep && echo x > outputs/a.txt && echo y > outputs/deep/b.txt",
+    )
+    .await;
+
+    // Two runs settle while the first one's copy waits on the computer: their copies overlap.
+    std::fs::write(app.docker_state.join("slow"), "").unwrap();
+    let message = |text: &str| {
+        tool(
+            &app,
+            &parent,
+            json!({"tool": "message_subagent", "params": {"id": child, "message": text}}),
+        )
+    };
+    message("first").await;
+    app.wait_for_prompts(&child, 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    message("second").await;
+    app.wait_for_prompts(&child, 3).await;
+    // Long enough for the second report to reach the computer, were it not waiting its turn.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    std::fs::remove_file(app.docker_state.join("slow")).unwrap();
+
+    let reports = app.wait_for_prompts(&parent, 3).await;
+    // The second copy started only once the first was in place.
+    let waited = std::fs::read_to_string(app.docker_state.join("waited")).unwrap();
+    assert_eq!(waited.lines().count(), 1, "{waited}");
+    for report in &reports[1..] {
+        let report = prompt_text(report);
+        assert!(report.contains("was copied to subagents/"), "{report}");
+    }
+    let copy = app
+        .dir
+        .path()
+        .join("agents")
+        .join(&parent)
+        .join("work/subagents")
+        .join(format!("busy-{}", &child[child.len() - 8..]));
+    assert_eq!(std::fs::read_to_string(copy.join("a.txt")).unwrap(), "x\n");
+    assert_eq!(
+        std::fs::read_to_string(copy.join("deep/b.txt")).unwrap(),
+        "y\n"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(copy.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+}

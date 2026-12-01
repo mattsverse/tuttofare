@@ -1256,6 +1256,7 @@ async fn supervise(
                     status.last_error = Some(message);
                     status.restarts += 1;
                 });
+                after_crash(&inner, &id);
                 if started.elapsed() >= STABLE_AFTER {
                     backoff = MIN_BACKOFF;
                 }
@@ -1447,13 +1448,22 @@ fn confirm_read_later(inner: &Arc<Inner>, id: &str, message: &Value) {
 
 /// What follows a settled run, with the conversation then: queued approval decisions it read count
 /// as delivered, and a sub-agent reports its work.
-async fn after_settle(agents: Supervisor, id: String, history: Option<Vec<Value>>) {
+async fn after_settle(agents: Supervisor, id: String, at: i64, history: Option<Vec<Value>>) {
     if let Some(history) = &history
         && let Err(error) = crate::approvals::confirm_read(agents.db(), &id, history).await
     {
         tracing::warn!(agent = %id, %error, "could not confirm read approval decisions");
     }
-    subagents::settled(agents, id, history).await;
+    subagents::settled(agents, id, at, history).await;
+}
+
+/// What follows pi exiting on its own: a sub-agent on a separate computer fails instead of
+/// resuming, so its computer does not outlive the work.
+fn after_crash(inner: &Arc<Inner>, id: &str) {
+    let agents = Supervisor {
+        inner: Arc::clone(inner),
+    };
+    tokio::spawn(subagents::crashed(agents, id.to_owned()));
 }
 
 /// Forwards events until pi exits (false) or a stop is requested (true).
@@ -1470,6 +1480,8 @@ async fn watch(
             _ = &mut *stop => return true,
             event = events.recv() => match event {
                 Ok(event) if event.kind() == "agent_settled" => {
+                    // Before anything waits: work given after this belongs to the next run.
+                    let settled_at = now_millis();
                     // A settled run waits for nothing, so its takeovers are withdrawn (an abort).
                     end_run(inner, handle);
                     let history = history(pi).await;
@@ -1485,7 +1497,7 @@ async fn watch(
                         }
                     }
                     let agents = Supervisor { inner: Arc::clone(inner) };
-                    tokio::spawn(after_settle(agents, handle.id.clone(), history));
+                    tokio::spawn(after_settle(agents, handle.id.clone(), settled_at, history));
                 }
                 Ok(event) => {
                     if event.kind() == "message_end" {
@@ -1610,8 +1622,9 @@ impl Inner {
             .map_err(|e| e.to_string())?;
         let dir = self.agents_dir.join(id);
         let home = dir.join("home");
-        // A sub-agent works in the directory of the agent at the top of its tree.
-        let workdir = self.agents_dir.join(&place.root_id).join("work");
+        // A sub-agent works in the directory of the agent at the top of its tree, unless it runs
+        // on a separate computer.
+        let workdir = self.agents_dir.join(&place.home_id).join("work");
         let io = |error: std::io::Error| format!("could not prepare {}: {error}", dir.display());
         tokio::fs::create_dir_all(&workdir).await.map_err(io)?;
         tokio::fs::create_dir_all(&home).await.map_err(io)?;
@@ -1643,6 +1656,15 @@ impl Inner {
             "--model".to_owned(),
             agent.model,
         ];
+        // A sub-agent on a separate computer works only there: pi's own file and shell tools
+        // would act on this server, beside its parent's files.
+        let separate = agent
+            .subtask
+            .as_ref()
+            .is_some_and(|subtask| subtask.computer == super::SubagentComputer::Separate);
+        if separate {
+            args.push("--no-builtin-tools".to_owned());
+        }
         // A file, so instructions that happen to look like a path are never read as one.
         let instructions = home.join("instructions.md");
         if system.is_empty() {
@@ -1681,19 +1703,19 @@ impl Inner {
         let top_level = !place.is_subagent();
         let has_computer = self
             .computers
-            .has(&place.root_id)
+            .has(&place.home_id)
             .await
             .map_err(|e| e.to_string())?;
         let has_screen = has_computer
             && self
                 .computers
-                .has_screen(&place.root_id)
+                .has_screen(&place.home_id)
                 .await
                 .map_err(|e| e.to_string())?;
         let has_screen_tools = has_computer
             && self
                 .computers
-                .has_screen_tools(&place.root_id)
+                .has_screen_tools(&place.home_id)
                 .await
                 .map_err(|e| e.to_string())?;
         let teachable =
@@ -1787,7 +1809,11 @@ impl Inner {
             if !system.is_empty() {
                 system.push_str("\n\n");
             }
-            system.push_str(&subagents::instructions(&parent, &subtask.task));
+            system.push_str(&subagents::instructions(
+                &parent,
+                &subtask.task,
+                subtask.computer,
+            ));
         }
         Ok(system)
     }

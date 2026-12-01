@@ -161,7 +161,7 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   `spawn_subagent` (task, prompt, optional name and model) creates an agent row with a `parent_id`
   and returns at once; `list_subagents`, `message_subagent` (`urgent` steers: pi reads it after the
   current step) and `stop_subagent` follow up. A sub-agent shares the working directory and computer
-  of the agent at the top of its tree, gets its parent's instructions, connectors and skills, and has
+  of the agent at the top of its tree (unless on a separate computer, below), gets its parent's instructions, connectors and skills, and has
   only the computer tools and `message_parent`: no `ask_user` (questions go to the parent, which
   orchestrates), no self-management, no messages to other agents. Its model is the one
   `spawn_subagent` names, else the parent's `subagent_model` (set in its settings; applies to later
@@ -176,6 +176,22 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   /agents/{id}/subagents` lists them, `DELETE` there clears those not working. Stopping or deleting
   an agent does the same to its sub-agents. Only one level is allowed (`MAX_DEPTH`); the rest walks
   `parent_id`, so deeper trees need no other change.
+- Separate computers (`agents/subagents/outputs.rs`): `spawn_subagent` with `computer: "separate"`
+  (default `"shared"`, stored in `agents.computer`) gives the sub-agent a fresh computer like the
+  parent's (same provider, image and auto-sleep; without one, the space's default provider and
+  image) and an empty working directory of its own. pi starts with `--no-builtin-tools`, so it works
+  only through Tuttofare's tools (the computer tools, connectors, `message_parent`) and cannot reach
+  the parent's files on the server; skills, which pi reads with its own tools, are unavailable to it.
+  Its page shows its computer. Each report copies `/root/outputs` on its computer (plain files and
+  folders only, 64 MiB at most) to the parent's working directory at `subagents/<name>-<short id>/`,
+  replacing the earlier copy, and the report says where or why not. A report of a run that settled
+  before the parent's next message still reaches the parent but does not mark that newer work done
+  (`task_assigned_at`), and one stopped meanwhile is dropped. The computer is deleted with the
+  sub-agent: failed ones are swept like done ones, a pi that exits mid-task fails it instead of
+  resuming, stopped ones keep theirs until cleared, and deleting the parent deletes them. When the
+  box cannot be removed, the sub-agent stays (deleting it directly answers 503) and the next sweep
+  tries again. At most 3 per parent at once
+  (`MAX_SEPARATE_COMPUTERS`, stopped ones included); spawning another is refused.
 - Secrets (`/api/v1/spaces/{space_id}/secrets`, owners only) are per-space environment variables, such as
   `ANTHROPIC_API_KEY`, given to that space's agents at start. Agents and routes reach them through
   `secrets::Secrets`, which reads the space's one source:
@@ -346,7 +362,8 @@ agent's panel or `POST /api/v1/agents/{id}/computer`.
   Tuttofare from `computers/desktop/` (sent to `docker build` as a tar), tagged with the hash of those
   files, as soon as a computer asks for it; the first build downloads about 1.3 GB. Any other image (such as
   `ubuntu:24.04`) runs `sleep infinity` and has no screen.
-  Sleep is `docker stop`, wake is `docker start`. Deleting the computer or its agent removes both; any left
+  Sleep is `docker stop`, wake is `docker start`. The box's handle is stored before it is made
+  (boat's right after), so deleting a computer whose first start failed still removes its box. Deleting the computer or its agent removes both; any left
   behind carry the labels `tuttofare.computer` and `tuttofare.agent`. The container image of Tuttofare
   itself has no `docker` command: to use this provider there, install the CLI and mount the engine's
   socket. Containers get Docker's default isolation and network access, so treat an agent's computer as
