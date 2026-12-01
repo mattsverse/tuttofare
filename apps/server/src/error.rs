@@ -29,6 +29,9 @@ pub enum ApiError {
     BadRequest(&'static str, String),
     #[error("{0}")]
     Conflict(&'static str, String),
+    /// What was asked for is gone for good.
+    #[error("{0}")]
+    Gone(&'static str, String),
     /// Temporarily unable to act; the client may retry.
     #[error("{0}")]
     Unavailable(&'static str, String),
@@ -56,6 +59,7 @@ impl ApiError {
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found", None),
             Self::BadRequest(code, detail) => (StatusCode::BAD_REQUEST, code, Some(detail.clone())),
             Self::Conflict(code, detail) => (StatusCode::CONFLICT, code, Some(detail.clone())),
+            Self::Gone(code, detail) => (StatusCode::GONE, code, Some(detail.clone())),
             Self::Unavailable(code, detail) => {
                 (StatusCode::SERVICE_UNAVAILABLE, code, Some(detail.clone()))
             }

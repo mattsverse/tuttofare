@@ -1364,7 +1364,8 @@
         "tags": [
           "agents"
         ],
-        "summary": "The agent's conversation as an [AG-UI](https://docs.ag-ui.com) event stream: one JSON event\nper server-sent `data` line. It opens with a `MESSAGES_SNAPSHOT` (when the agent is running) and\nthe run in progress or the questions waiting for an answer, then follows the agent live. Runs\ntake the `run_id` of the send that started them; questions end a run with an `interrupt`\noutcome whose items carry the `InputRequest` in `metadata[\"tuttofare:inputRequest\"]`. Each run\nends with a fresh snapshot of the conversation as pi stored it.",
+        "summary": "The agent's conversation as a [Durable Streams](https://durablestreams.com) JSON stream of\n[AG-UI](https://docs.ag-ui.com) events, which readers resume from the `Stream-Next-Offset` of\ntheir last read. Without `live` it returns what there is as a JSON array; `live=long-poll` waits\nfor more when there is nothing new (`204` when none comes); `live=sse` streams `data` events\n(JSON arrays), each followed by a `control` event with the offset to resume from.",
+        "description": "Read from the start, it opens with a `MESSAGES_SNAPSHOT` of the conversation and the run in\nprogress or the questions waiting for an answer, then follows the agent. Runs take the `run_id`\nof the send that started them; questions end a run with an `interrupt` outcome whose items carry\nthe `InputRequest` in `metadata[\"tuttofare:inputRequest\"]`. Each run ends with a fresh snapshot\nof the conversation as pi stored it, which stands for everything before it: an older offset is\ngone (`410`), and the reader drops the runs and questions it follows and reads from the start.",
         "operationId": "streamAgentEvents",
         "parameters": [
           {
@@ -1375,20 +1376,72 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "`-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "live",
+            "in": "query",
+            "description": "`long-poll` or `sse` to follow the agent; none to read what there is",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `Stream-Cursor` of the last live read",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "AG-UI events",
+            "description": "AG-UI events; a `text/event-stream` with `live=sse`",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Long-poll: nothing new came"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The offset is older than the latest snapshot or past the end: drop the runs and questions followed and read from the start",
             "content": {
               "application/json": {
                 "schema": {
@@ -3902,7 +3955,8 @@
         "tags": [
           "agents"
         ],
-        "summary": "The status of every agent of the space, sub-agents included, as server-sent events:\nfirst one `status` event per agent, then one per change. Each carries an `AgentStatusEvent`. `lagged` means\nchanges were dropped, so refetch the agent list.",
+        "summary": "The status of every agent of the space, sub-agents included, as a\n[Durable Streams](https://durablestreams.com) JSON stream of `AgentStatusItem`s, read the same\nway as `streamAgentEvents`. Read from the start, it has the status of every agent; after an\noffset, the status now of each agent that changed since (not every change), and `removed` for\neach agent deleted since.",
+        "description": "Statuses live in memory: offsets hold for as long as the server runs. One from an earlier run is\ngone (`410`): refetch the agents and read from the start.",
         "operationId": "streamAgentStatuses",
         "parameters": [
           {
@@ -3912,19 +3966,72 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "`-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "live",
+            "in": "query",
+            "description": "`long-poll` or `sse` to follow the agents; none to read what there is",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The `Stream-Cursor` of the last live read",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
+            "description": "A `text/event-stream` with `live=sse`",
             "content": {
-              "text/event-stream": {
+              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentStatusEvent"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentStatusItem"
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Long-poll: nothing new came"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The offset is from an earlier run of the server: refetch the agents and read from the start",
             "content": {
               "application/json": {
                 "schema": {
@@ -6005,21 +6112,52 @@
           }
         }
       },
-      "AgentStatusEvent": {
-        "type": "object",
-        "description": "One agent's status, on the stream of every agent.",
-        "required": [
-          "agent_id",
-          "status"
-        ],
-        "properties": {
-          "agent_id": {
-            "type": "string"
+      "AgentStatusItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The agent's status now.",
+            "required": [
+              "agent_id",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/components/schemas/AgentStatus"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "status"
+                ]
+              }
+            }
           },
-          "status": {
-            "$ref": "#/components/schemas/AgentStatus"
+          {
+            "type": "object",
+            "description": "The agent was deleted.",
+            "required": [
+              "agent_id",
+              "type"
+            ],
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "removed"
+                ]
+              }
+            }
           }
-        }
+        ],
+        "description": "An item of the stream of a space's agents."
       },
       "AnswerInputRequest": {
         "type": "object",

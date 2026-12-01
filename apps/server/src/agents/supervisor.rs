@@ -1,8 +1,8 @@
 //! Keeps one pi process per running agent.
 //!
 //! Each running agent has a supervising task that starts pi, forwards its events, and restarts it
-//! with exponential backoff when it exits on its own. An agent's event channel outlives its
-//! processes, so subscribers keep their stream across restarts.
+//! with exponential backoff when it exits on its own. An agent's event channel and conversation
+//! stream ([`super::stream`]) outlive its processes, so subscribers keep them across restarts.
 //!
 //! Files live in `<agents_dir>/<id>/`: `home` (pi settings and credentials), `work` (the working
 //! directory) and `sessions` (conversation history, resumed with `--continue`).
@@ -10,17 +10,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
 use super::agui::Chat;
 use super::ask::{self, AskType, FormQuestion};
+use super::statuses::StatusLog;
+use super::stream::{self, Append, Log, Offset, Read, Writer};
 use super::subagents;
 use super::tools::{self, ToolCall};
 use crate::auth::User;
@@ -315,12 +317,11 @@ pub struct Settled {
     pub history: Arc<[Value]>,
 }
 
-/// What subscribers of an agent receive.
+/// What subscribers of an agent receive. Its conversation is a stream of its own
+/// ([`Supervisor::chat_stream`]).
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
     Status(AgentStatus),
-    /// An AG-UI event for the agent's conversation (see [`super::agui`]).
-    Agui(ag_ui::Event),
 }
 
 #[derive(Clone)]
@@ -347,7 +348,13 @@ struct Inner {
     connectors: Connectors,
     agents_dir: PathBuf,
     handles: Mutex<HashMap<String, Arc<Handle>>>,
+    /// Conversation streams read from the database on start, each taken by its agent's handle.
+    loaded: Mutex<HashMap<String, Log>>,
+    /// Saves conversation streams.
+    writer: Writer,
     changes: broadcast::Sender<StatusChange>,
+    /// Every agent's latest status, for readers of a space's agents.
+    statuses: Arc<StatusLog>,
     settled: broadcast::Sender<Settled>,
     /// Held while an agent's skill files or `mcp.json` are rewritten, so two writes never
     /// interleave.
@@ -357,11 +364,17 @@ struct Inner {
 struct Handle {
     id: String,
     changes: broadcast::Sender<StatusChange>,
+    statuses: Arc<StatusLog>,
     events: broadcast::Sender<AgentEvent>,
     status: Mutex<AgentStatus>,
-    /// Turns pi events into AG-UI events. Its lock is held while they are sent, so a subscriber
-    /// that catches up under it misses nothing and sees nothing twice.
+    /// Turns pi events into AG-UI events. Its lock is held while they are appended to `stream`,
+    /// so they keep their order.
     chat: Mutex<Chat>,
+    /// The conversation as AG-UI events, for readers to follow from any offset.
+    stream: Mutex<Log>,
+    /// The position of the last saved event of `stream`, for readers waiting for more.
+    head: watch::Sender<i64>,
+    writer: Writer,
     process: Mutex<Option<Arc<PiProcess>>>,
     /// Its skills or connectors changed while pi was starting, possibly after pi read them:
     /// reload once ready.
@@ -394,6 +407,10 @@ impl Handle {
             let mut status = lock(&self.status);
             let before = status.clone();
             change(&mut status);
+            // Under the status lock, so the log ends with the latest status.
+            if *status != before {
+                self.statuses.status(&self.id, &status);
+            }
             // Questions no longer pending (the process stopped, say) get no answer: their askers
             // see the sender dropped. Under the status lock, so it never drops a newer question.
             lock(&self.questions)
@@ -416,12 +433,42 @@ impl Handle {
         }
     }
 
-    /// Runs `step` on the conversation and sends the AG-UI events it returns.
+    /// Runs `step` on the conversation and appends the AG-UI events it returns to its stream.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the chat lock keeps the events of concurrent steps in order"
+    )]
     fn emit(&self, step: impl FnOnce(&mut Chat) -> Vec<ag_ui::Event>) {
         let mut chat = lock(&self.chat);
-        for event in step(&mut chat) {
-            publish(&self.events, AgentEvent::Agui(event));
+        let events = step(&mut chat);
+        let mut catch_up = chat.take_catch_up();
+        for event in &events {
+            let catch_up = matches!(event, ag_ui::Event::MessagesSnapshot(_))
+                .then(|| catch_up.take().unwrap_or_default());
+            self.append(event, catch_up.as_deref());
         }
+    }
+
+    fn append(&self, event: &ag_ui::Event, catch_up: Option<&[ag_ui::Event]>) {
+        let catch_up: Option<Vec<Arc<str>>> =
+            catch_up.map(|events| events.iter().map(stream::json).collect());
+        record(
+            &self.writer,
+            &self.id,
+            &mut lock(&self.stream),
+            &stream::json(event),
+            catch_up,
+        );
+    }
+
+    /// The events up to `seq` are saved: readers see them now.
+    fn saved_up_to(&self, seq: i64) {
+        let saved = {
+            let mut stream = lock(&self.stream);
+            stream.saved_up_to(seq);
+            stream.saved()
+        };
+        self.head.send_replace(saved);
     }
 
     fn drop_input(&self, request_id: &str) {
@@ -521,6 +568,7 @@ impl Supervisor {
         // absolute.
         let agents_dir = std::path::absolute(agents_dir)?;
         let changes = computers.controls().subscribe();
+        let (writer, saved) = Writer::spawn(db.clone());
         let supervisor = Self {
             inner: Arc::new(Inner {
                 db,
@@ -531,12 +579,16 @@ impl Supervisor {
                 connectors,
                 agents_dir,
                 handles: Mutex::default(),
+                loaded: Mutex::default(),
+                writer,
                 changes: broadcast::channel(EVENT_BUFFER).0,
+                statuses: Arc::new(StatusLog::new(now_millis())),
                 settled: broadcast::channel(EVENT_BUFFER).0,
                 files: tokio::sync::Mutex::default(),
             }),
         };
         tokio::spawn(follow_control(Arc::downgrade(&supervisor.inner), changes));
+        tokio::spawn(follow_saved(Arc::downgrade(&supervisor.inner), saved));
         Ok(supervisor)
     }
 
@@ -544,6 +596,22 @@ impl Supervisor {
     #[must_use]
     pub fn watch_settled(&self) -> broadcast::Receiver<Settled> {
         self.inner.settled.subscribe()
+    }
+
+    /// Every agent's latest status, as a stream.
+    #[must_use]
+    pub fn statuses(&self) -> &StatusLog {
+        &self.inner.statuses
+    }
+
+    /// Tells readers of every agent's status about a new agent, which may not change status until
+    /// it starts.
+    pub fn announce(&self, id: &str) {
+        let handle = self.handle(id);
+        // Under the status lock, as changes are recorded: a start racing this does not record its
+        // status before this one, older, is.
+        let status = lock(&handle.status);
+        self.inner.statuses.status(id, &status);
     }
 
     /// Status changes of every agent from now on.
@@ -911,19 +979,35 @@ impl Supervisor {
         self.handle(id).emit(|chat| chat.refuse(run_id));
     }
 
-    /// AG-UI events that bring a new subscriber up to date (after a snapshot of the conversation),
-    /// and every event after them.
+    /// The agent's conversation as a stream of AG-UI events.
     #[must_use]
-    pub fn subscribe_chat(&self, id: &str) -> (Vec<ag_ui::Event>, broadcast::Receiver<AgentEvent>) {
-        let handle = self.handle(id);
-        let chat = lock(&handle.chat);
-        (chat.catch_up(), handle.events.subscribe())
+    pub fn chat_stream(&self, id: &str) -> ChatStream {
+        ChatStream {
+            handle: self.handle(id),
+        }
     }
 
-    /// `history` as a `MESSAGES_SNAPSHOT` under the ids the agent's messages were streamed with.
-    #[must_use]
-    pub fn snapshot(&self, id: &str, history: &[Value]) -> ag_ui::Event {
-        lock(&self.handle(id).chat).snapshot(history)
+    /// Reads every agent's conversation stream from the database. Call once on start, before
+    /// anything touches an agent.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be read.
+    pub async fn load_streams(&self) -> Result<(), sqlx::Error> {
+        let logs = stream::load(&self.inner.db).await?;
+        // Installed before the writer gets anything, under the lock the note that it saved them
+        // waits for, so that note finds the log it is about.
+        let mut loaded = lock(&self.inner.loaded);
+        *loaded = logs;
+        // Runs the last server left open (it crashed) end now: nothing else will.
+        for (id, log) in loaded.iter_mut() {
+            for run in log.abandoned() {
+                let finished = ag_ui::Event::run_finished_success(id.as_str(), run);
+                record(&self.inner.writer, id, log, &stream::json(&finished), None);
+            }
+        }
+        drop(loaded);
+        Ok(())
     }
 
     #[must_use]
@@ -1096,14 +1180,18 @@ impl Supervisor {
         self.start(id).await;
     }
 
-    /// Stops the agent, ends its subscribers' streams and deletes its files.
+    /// Stops the deleted agent, ends its subscribers' streams, tells readers of the statuses of
+    /// its space (`space_id`, when known) it is gone and deletes its files.
     ///
     /// # Errors
     ///
     /// When its files cannot be deleted.
-    pub async fn forget(&self, id: &str) -> std::io::Result<()> {
+    pub async fn forget(&self, id: &str, space_id: Option<&str>) -> std::io::Result<()> {
         self.stop(id).await;
         lock(&self.inner.handles).remove(id);
+        if let Some(space_id) = space_id {
+            self.inner.statuses.removed(id, space_id);
+        }
         match tokio::fs::remove_dir_all(self.agent_dir(id)).await {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -1128,6 +1216,10 @@ impl Supervisor {
     pub async fn shutdown_all(&self) {
         let ids: Vec<String> = lock(&self.inner.handles).keys().cloned().collect();
         futures_util::future::join_all(ids.iter().map(|id| self.stop(id))).await;
+        // Saves the runs the stops ended, so readers see them ended after a restart.
+        if !self.inner.writer.flush(SHUTDOWN_GRACE).await {
+            tracing::error!("could not save every conversation event before stopping");
+        }
     }
 
     fn handle(&self, id: &str) -> Arc<Handle> {
@@ -1135,10 +1227,19 @@ impl Supervisor {
             lock(&self.inner.handles)
                 .entry(id.to_owned())
                 .or_insert_with(|| {
+                    let log = lock(&self.inner.loaded).remove(id).unwrap_or_default();
+                    let head = log.head();
+                    let saved = log.saved();
                     Arc::new(Handle {
-                        chat: Mutex::new(Chat::new(id)),
+                        chat: Mutex::new(
+                            Chat::new(id).with_ids_after(u64::try_from(head).unwrap_or_default()),
+                        ),
+                        stream: Mutex::new(log),
+                        head: watch::Sender::new(saved),
+                        writer: self.inner.writer.clone(),
                         id: id.to_owned(),
                         changes: self.inner.changes.clone(),
+                        statuses: Arc::clone(&self.inner.statuses),
                         events: broadcast::channel(EVENT_BUFFER).0,
                         status: Mutex::new(AgentStatus {
                             control: self.inner.computers.controls().holder(id),
@@ -1421,10 +1522,7 @@ pub async fn history(pi: &PiProcess) -> Option<Vec<Value>> {
 }
 
 /// Shows who controls each computer in its agent's status, for as long as the supervisor lives.
-async fn follow_control(
-    inner: std::sync::Weak<Inner>,
-    mut changes: broadcast::Receiver<ControlChange>,
-) {
+async fn follow_control(inner: Weak<Inner>, mut changes: broadcast::Receiver<ControlChange>) {
     loop {
         let change = match changes.recv().await {
             Ok(change) => change,
@@ -1841,6 +1939,76 @@ impl Inner {
             ));
         }
         Ok(system)
+    }
+}
+
+/// Makes what the writer saved visible to readers, until the supervisor goes away.
+async fn follow_saved(inner: Weak<Inner>, mut saved: mpsc::UnboundedReceiver<Vec<(String, i64)>>) {
+    while let Some(batch) = saved.recv().await {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        for (id, seq) in batch {
+            // Under the handles lock, so a handle taking its log from `loaded` cannot miss it.
+            let handles = lock(&inner.handles);
+            if let Some(handle) = handles.get(&id) {
+                handle.saved_up_to(seq);
+            } else if let Some(log) = lock(&inner.loaded).get_mut(&id) {
+                log.saved_up_to(seq);
+            }
+        }
+    }
+}
+
+/// Appends `event` to an agent's `log` and has `writer` save it. Its position.
+fn record(
+    writer: &Writer,
+    agent_id: &str,
+    log: &mut Log,
+    event: &Arc<str>,
+    catch_up: Option<Vec<Arc<str>>>,
+) -> i64 {
+    let saved_catch_up = catch_up.as_deref().map(stream::json_array);
+    let seq = log.append(Arc::clone(event), catch_up);
+    writer.append(Append {
+        agent_id: agent_id.to_owned(),
+        seq,
+        event: Arc::clone(event),
+        catch_up: saved_catch_up,
+    });
+    seq
+}
+
+/// An agent's conversation as a stream of AG-UI events (see [`super::stream`]).
+pub struct ChatStream {
+    handle: Arc<Handle>,
+}
+
+impl std::fmt::Debug for ChatStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatStream")
+            .field("agent", &self.handle.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl stream::Source for ChatStream {
+    /// The events after `from`, up to the end of the stream.
+    fn read(&self, from: Offset) -> impl Future<Output = Result<Read, ApiError>> + Send {
+        std::future::ready(lock(&self.handle.stream).read(from).map_err(stream::gone))
+    }
+
+    /// Waits until the stream has events past `after`, or until `deadline`. Whether it has.
+    async fn wait_past(&self, after: i64, deadline: tokio::time::Instant) -> bool {
+        let mut head = self.handle.head.subscribe();
+        matches!(
+            tokio::time::timeout_at(deadline, head.wait_for(|head| *head > after)).await,
+            Ok(Ok(_))
+        )
+    }
+
+    fn offset(&self, seq: i64) -> String {
+        stream::offset(seq)
     }
 }
 

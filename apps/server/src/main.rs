@@ -137,6 +137,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 connectors.clone(),
                 &serve.data_dir.join("agents"),
             )?;
+            // Conversations resume where readers left them.
+            agents.load_streams().await?;
             // Bind first: a server that cannot serve must not start agents.
             let listener = tokio::net::TcpListener::bind(serve.listen).await?;
             // Agents reach their connectors through this server.

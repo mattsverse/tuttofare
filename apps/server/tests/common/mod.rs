@@ -381,13 +381,18 @@ impl TestApp {
         }
     }
 
+    /// The agent's AG-UI stream, followed live over SSE from `offset` (`-1` for the start).
     pub(crate) async fn agui_stream(&self, agent_id: &str) -> AguiStream {
+        self.agui_stream_from(agent_id, "-1").await
+    }
+
+    pub(crate) async fn agui_stream_from(&self, agent_id: &str, offset: &str) -> AguiStream {
         let response = self
             .router
             .clone()
             .oneshot(json_request(
                 "GET",
-                &format!("/api/v1/agents/{agent_id}/events"),
+                &format!("/api/v1/agents/{agent_id}/events?offset={offset}&live=sse"),
                 None,
                 &self.cookie,
             ))
@@ -397,14 +402,18 @@ impl TestApp {
         AguiStream {
             body: response.into_body(),
             buffer: String::new(),
+            pending: std::collections::VecDeque::new(),
         }
     }
 }
 
-/// An agent's AG-UI event stream (`GET /api/v1/agents/{id}/events`).
+/// An agent's AG-UI event stream (`GET /api/v1/agents/{id}/events`), read as Durable Streams
+/// SSE: `data` events carry arrays of AG-UI events, `control` events the offset after them.
 pub(crate) struct AguiStream {
     body: Body,
     buffer: String,
+    /// Events received and not yet returned.
+    pending: std::collections::VecDeque<Value>,
 }
 
 impl AguiStream {
@@ -416,18 +425,31 @@ impl AguiStream {
         let mut events = Vec::new();
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                while let Some(end) = self.buffer.find("\n\n") {
-                    let frame: String = self.buffer.drain(..end + 2).collect();
-                    let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: "))
-                    else {
-                        continue;
-                    };
-                    let event: Value = serde_json::from_str(data).unwrap();
+                while let Some(event) = self.pending.pop_front() {
                     let done = stop(&event);
                     events.push(event);
                     if done {
                         return;
                     }
+                }
+                while let Some(end) = self.buffer.find("\n\n") {
+                    let frame: String = self.buffer.drain(..end + 2).collect();
+                    let kind = frame.lines().find_map(|line| line.strip_prefix("event: "));
+                    let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: "))
+                    else {
+                        continue;
+                    };
+                    let data: Value = serde_json::from_str(data).unwrap();
+                    match kind {
+                        Some("data") => self
+                            .pending
+                            .extend(data.as_array().expect("data is an array").iter().cloned()),
+                        Some("control") => assert!(data["streamNextOffset"].is_string()),
+                        other => panic!("unexpected SSE event {other:?}"),
+                    }
+                }
+                if !self.pending.is_empty() {
+                    continue;
                 }
                 let frame = self.body.frame().await.unwrap().unwrap();
                 if let Some(data) = frame.data_ref() {

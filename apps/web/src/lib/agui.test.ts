@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import type { StreamChunk } from '@tanstack/ai/client'
 import { EventType, readInterruptBinding, StreamProcessor } from '@tanstack/ai/client'
+import { ChatClient } from '@tanstack/ai-react'
 import conversation from './fixtures/agui-conversation.json'
-import { adaptChunk, chunkContext, inputRequestOf } from './agui'
+import { adaptChunk, chunkContext, endFollowedRuns, inputRequestOf } from './agui'
 
 // Written by the server's `agents::agui` tests: a message, a question, the answer, and the
 // snapshot pi's history becomes at the end.
@@ -64,5 +65,73 @@ describe('adaptChunk', () => {
       generation: 0,
     })
     expect(inputRequestOf(interrupt)).toMatchObject({ id: 'ui-1', kind: 'select', options: ['Yes', 'Later'] })
+  })
+})
+
+/**
+ * What a `ChatClient` holds after reading `chunks` from the server, as a tab opening the
+ * conversation does, while the subscription stays open as the live stream does.
+ */
+async function replayed(chunks: StreamChunk[], restartWith: StreamChunk[] = []) {
+  const context = chunkContext()
+  const client = new ChatClient({
+    threadId: 'agent-1',
+    connection: {
+      async *subscribe(signal) {
+        for (const chunk of chunks) {
+          const adapted = adaptChunk(chunk, context)
+          if (adapted) yield adapted
+        }
+        // The server no longer has the offset: the tab starts over from these.
+        if (restartWith.length > 0) {
+          yield* endFollowedRuns(context, 'agent-1')
+          for (const chunk of restartWith) {
+            const adapted = adaptChunk(chunk, context)
+            if (adapted) yield adapted
+          }
+        }
+        await new Promise((resolve) => signal?.addEventListener('abort', resolve))
+      },
+      send: () => Promise.resolve(),
+    },
+  })
+  client.subscribe()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const state = { interrupts: client.getInterrupts(), generating: client.getSessionGenerating() }
+  client.unsubscribe()
+  return state
+}
+
+const finished = (runId: string): StreamChunk => ({
+  type: EventType.RUN_FINISHED,
+  threadId: 'agent-1',
+  runId,
+  outcome: { type: 'success' },
+})
+const pausedAt = events.findIndex((chunk) => chunk.type === EventType.RUN_FINISHED)
+
+describe('questions replayed to a tab that opens later', () => {
+  test('an answered question is not pending once the run after it ends', async () => {
+    expect((await replayed(events)).interrupts).toEqual([])
+    // What the run after the answer names makes the difference.
+    const unlinked = events.map((chunk) =>
+      chunk.type === EventType.RUN_STARTED ? { ...chunk, parentRunId: undefined } : chunk,
+    )
+    expect((await replayed(unlinked)).interrupts).toHaveLength(1)
+  })
+
+  test('a question that went away unanswered is not pending', async () => {
+    const paused = events.slice(0, pausedAt + 1)
+    expect((await replayed(paused)).interrupts).toHaveLength(1)
+    expect((await replayed([...paused, finished('run-a')])).interrupts).toEqual([])
+  })
+
+  test('a tab that starts over drops the runs and questions it followed', async () => {
+    const snapshot = events.filter((chunk) => chunk.type === EventType.MESSAGES_SNAPSHOT)
+    const started = events.slice(0, 1)
+    expect((await replayed([...started, ...snapshot])).generating).toBe(true)
+    expect((await replayed(started, snapshot)).generating).toBe(false)
+    const paused = events.slice(0, pausedAt + 1)
+    expect((await replayed(paused, snapshot)).interrupts).toEqual([])
   })
 })

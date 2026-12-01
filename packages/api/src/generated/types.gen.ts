@@ -103,11 +103,15 @@ export type AgentStatus = {
 };
 
 /**
- * One agent's status, on the stream of every agent.
+ * An item of the stream of a space's agents.
  */
-export type AgentStatusEvent = {
+export type AgentStatusItem = {
     agent_id: string;
     status: AgentStatus;
+    type: 'status';
+} | {
+    agent_id: string;
+    type: 'removed';
 };
 
 /**
@@ -2398,23 +2402,45 @@ export type StreamAgentEventsData = {
          */
         id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * `-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`
+         */
+        offset?: string;
+        /**
+         * `long-poll` or `sse` to follow the agent; none to read what there is
+         */
+        live?: string;
+        /**
+         * The `Stream-Cursor` of the last live read
+         */
+        cursor?: string;
+    };
     url: '/api/v1/agents/{id}/events';
 };
 
 export type StreamAgentEventsErrors = {
+    400: Problem;
     404: Problem;
+    /**
+     * The offset is older than the latest snapshot or past the end: drop the runs and questions followed and read from the start
+     */
+    410: Problem;
 };
 
 export type StreamAgentEventsError = StreamAgentEventsErrors[keyof StreamAgentEventsErrors];
 
 export type StreamAgentEventsResponses = {
     /**
-     * AG-UI events
+     * AG-UI events; a `text/event-stream` with `live=sse`
      */
-    200: {
+    200: Array<{
         [key: string]: unknown;
-    };
+    }>;
+    /**
+     * Long-poll: nothing new came
+     */
+    204: void;
 };
 
 export type StreamAgentEventsResponse = StreamAgentEventsResponses[keyof StreamAgentEventsResponses];
@@ -3741,18 +3767,43 @@ export type StreamAgentStatusesData = {
     path: {
         space_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * `-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`
+         */
+        offset?: string;
+        /**
+         * `long-poll` or `sse` to follow the agents; none to read what there is
+         */
+        live?: string;
+        /**
+         * The `Stream-Cursor` of the last live read
+         */
+        cursor?: string;
+    };
     url: '/api/v1/spaces/{space_id}/agents/events';
 };
 
 export type StreamAgentStatusesErrors = {
+    400: Problem;
     404: Problem;
+    /**
+     * The offset is from an earlier run of the server: refetch the agents and read from the start
+     */
+    410: Problem;
 };
 
 export type StreamAgentStatusesError = StreamAgentStatusesErrors[keyof StreamAgentStatusesErrors];
 
 export type StreamAgentStatusesResponses = {
-    200: AgentStatusEvent;
+    /**
+     * A `text/event-stream` with `live=sse`
+     */
+    200: Array<AgentStatusItem>;
+    /**
+     * Long-poll: nothing new came
+     */
+    204: void;
 };
 
 export type StreamAgentStatusesResponse = StreamAgentStatusesResponses[keyof StreamAgentStatusesResponses];

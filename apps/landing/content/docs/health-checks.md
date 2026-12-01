@@ -108,8 +108,10 @@ curl -s https://agents.example.com/api/v1/spaces/<space-id>/agents \
           | {name, state: .status.state, restarts: .status.restarts, error: .status.last_error}'
 ```
 
-`GET /api/v1/spaces/{space_id}/agents/events` streams every status change of a space as server-sent
-events, if you would rather watch than poll. See [HTTP API](/docs/api) for signing in from a script.
+`GET /api/v1/spaces/{space_id}/agents/events` streams the status of a space's agents, if you would rather
+watch than poll. It is a Durable Streams stream like a conversation's: read from `offset=-1` it has every
+agent, and from an offset each agent that changed since, as it is now, or `removed` once deleted. Offsets
+last as long as the server runs; one from before a restart answers `410`, so read from `-1` again. See [HTTP API](/docs/api) for signing in from a script.
 
 ## Logs
 

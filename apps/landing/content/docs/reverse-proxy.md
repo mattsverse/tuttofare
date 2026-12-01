@@ -22,7 +22,8 @@ and `SameSite=Lax`.
   Proxies pass it by default; do not rewrite it.
 - **Server-sent events.** Conversations and the agent list stream over long-lived `text/event-stream`
   responses (`/api/v1/agents/{id}/events`, `/api/v1/spaces/{id}/agents/events`). Turn off response
-  buffering and allow long read timeouts.
+  buffering and allow long read timeouts. A reader that cannot stream falls back to long-polling, which
+  works but is slower.
 - **WebSockets.** A Docker computer's screen is a WebSocket at `/api/v1/agents/{id}/computer/screen`.
 - **Request bodies of at least 64 KiB**, the most a webhook accepts.
 

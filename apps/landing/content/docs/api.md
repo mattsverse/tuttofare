@@ -39,8 +39,18 @@ curl -s -X POST https://agents.example.com/api/v1/agents/<agent-id>/messages \
   -d '{"message": "Summarise yesterday'\''s support tickets."}'
 ```
 
-`GET /api/v1/agents/{id}/events` streams the conversation as [AG-UI](https://docs.ag-ui.com) events over
-server-sent events: a snapshot of the messages, then live runs.
+`GET /api/v1/agents/{id}/events` streams the conversation as [AG-UI](https://docs.ag-ui.com) events: a
+snapshot of the messages, then live runs. It follows the [Durable Streams](https://durablestreams.com)
+protocol, so any of its clients can read it. Each response says where it got to in `Stream-Next-Offset`;
+send that back as `?offset=` to get only what came since. Add `live=sse` to keep following over
+server-sent events, or `live=long-poll` to wait for the next events:
+
+```sh
+curl -si "https://agents.example.com/api/v1/agents/<agent-id>/events?offset=-1" \
+  -H "Authorization: Bearer $TOKEN" | grep -i stream-next-offset
+curl -sN "https://agents.example.com/api/v1/agents/<agent-id>/events?offset=<offset>&live=sse" \
+  -H "Authorization: Bearer $TOKEN"
+```
 
 ## Common routes
 
@@ -52,6 +62,7 @@ server-sent events: a snapshot of the messages, then live runs.
 | `POST /api/v1/agents/{id}/start`, `/stop`, `/abort` | Control its process or current run. |
 | `POST /api/v1/agents/{id}/messages` | Send it a message. |
 | `GET /api/v1/agents/{id}/events` | Its conversation, streamed. |
+| `GET /api/v1/spaces/{space_id}/agents/events` | The status of the space's agents, streamed the same way. |
 | `POST /api/v1/agents/{id}/triggers` | Add a schedule, webhook or watch. |
 | `GET /api/v1/health` | Liveness and database check. |
 

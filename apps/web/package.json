@@ -16,6 +16,7 @@
     "@comark/react": "^0.9.2",
     "@dicebear/core": "^10.7.0",
     "@dicebear/styles": "^10.6.0",
+    "@durable-streams/client": "^0.2.7",
     "@novnc/novnc": "1.7.0",
     "@shadcn/react": "^0.3.1",
     "@tanstack/ai": "^1.8.0",

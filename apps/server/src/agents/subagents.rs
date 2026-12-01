@@ -220,9 +220,15 @@ pub async fn delete_descendants(agents: &Supervisor, id: &str) -> ApiResult<()> 
 pub async fn delete(agents: &Supervisor, id: &str) -> ApiResult<()> {
     agents.stop(id).await;
     agents.computers().destroy(id).await?;
+    let space = super::get(agents.db(), id)
+        .await?
+        .map(|agent| agent.space_id);
     super::delete(agents.db(), id).await?;
     outputs::forget(id);
-    agents.forget(id).await.map_err(ApiError::internal)
+    agents
+        .forget(id, space.as_deref())
+        .await
+        .map_err(ApiError::internal)
 }
 
 /// Forgets what Tuttofare keeps in memory about a deleted sub-agent's copied outputs.
@@ -350,6 +356,8 @@ pub async fn spawn(
         && let Err(error) = agents.computers().create(&child.id, computer).await
     {
         super::delete(db, &child.id).await?;
+        // A reader of the space's statuses may have seen it.
+        agents.statuses().removed(&child.id, &parent.space_id);
         return Err(error);
     }
     crate::connectors::copy_agent_connectors(db, &parent.id, &child.id).await?;
