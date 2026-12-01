@@ -1,7 +1,15 @@
-import { type Agent, type InputRequest, abortAgentMutation, problemMessage } from '@tuttofare/api'
+import {
+  type Agent,
+  type AnswerInputRequest,
+  type InputRequest,
+  abortAgentMutation,
+  answerInputMutation,
+  listSubagentsOptions,
+  problemMessage,
+} from '@tuttofare/api'
 import type { MessagePart, UIMessage } from '@tanstack/ai/client'
 import { useChat } from '@tanstack/ai-react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -103,13 +111,14 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
   const questions = chat.interrupts.filter(
     (interrupt) => interrupt.kind === 'generic' && pendingIds.has(interrupt.interruptId),
   )
+  const asks = useAsks(agent, questions)
   const working = running && agent.status.busy && questions.length === 0
   const items = useMemo(() => groupRuns(chat.messages, liveTriggers), [chat.messages, liveTriggers])
   // A run shows its own progress, so it replaces the "Working…" line.
   const runWorking = working && items.at(-1)?.kind === 'run'
   const holding = useHoldUnparsedHistory(agent.id, chat.messages, agent.status.busy)
   const revealedUrls = useRevealedUrls()
-  const empty = chat.messages.length === 0 && questions.length === 0 && agent.status.skill_drafts.length === 0 && !working
+  const empty = chat.messages.length === 0 && asks.length === 0 && agent.status.skill_drafts.length === 0 && !working
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -155,21 +164,28 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
                     </MessageScrollerItem>
                   )
                 })}
-                {questions.map((interrupt) =>
-                  interrupt.kind === 'generic' ? (
-                    <MessageScrollerItem key={interrupt.id} messageId={interrupt.id}>
+                {asks.map((ask) => (
+                  <MessageScrollerItem key={ask.key} messageId={ask.key}>
+                    {'child' in ask ? (
+                      <SubagentQuestion child={ask.child} request={ask.request} />
+                    ) : (
                       <InputCard
-                        request={inputRequestOf(interrupt)}
+                        request={ask.request}
+                        asker={agent}
                         // Only an answer on its way: a refused one ('error') can be given again.
-                        busy={interrupt.status === 'validating' || interrupt.status === 'staged' || interrupt.status === 'submitting'}
-                        onAnswer={(payload) => interrupt.resolveInterrupt(payload)}
-                        onDismiss={() => interrupt.cancel()}
+                        busy={
+                          ask.interrupt.status === 'validating' ||
+                          ask.interrupt.status === 'staged' ||
+                          ask.interrupt.status === 'submitting'
+                        }
+                        onAnswer={(payload) => ask.interrupt.resolveInterrupt(payload)}
+                        onDismiss={() => ask.interrupt.cancel()}
                         onTakeOver={onTakeOver}
                         heldBy={heldBy}
                       />
-                    </MessageScrollerItem>
-                  ) : null,
-                )}
+                    )}
+                  </MessageScrollerItem>
+                ))}
                 <SkillDrafts agent={agent} onSend={(text) => void chat.sendMessage(text)} />
                 <AgentApprovals agent={agent} revealed={revealedUrls} />
                 {working && !runWorking && (
@@ -195,6 +211,27 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
       />
     </div>
   )
+}
+
+/**
+ * Every question waiting in the agent's conversation, in the order asked: its own (`interrupts`)
+ * and its sub-agents', which are answered on the sub-agent. The tray keeps the list of sub-agents,
+ * and the status stream their questions, current.
+ */
+function useAsks(agent: Agent, interrupts: ReturnType<typeof useChat>['interrupts']) {
+  const topLevel = agent.subtask == null
+  const subagents = useQuery({ ...listSubagentsOptions({ path: { id: agent.id } }), enabled: topLevel })
+  const own = interrupts.flatMap((interrupt) => {
+    if (interrupt.kind !== 'generic') return []
+    const request = inputRequestOf(interrupt)
+    return request ? [{ at: request.asked_at, key: interrupt.id, interrupt, request }] : []
+  })
+  const children = (topLevel ? (subagents.data ?? []) : []).flatMap((child) =>
+    child.status.pending_input
+      .filter((request) => request.kind !== 'takeover')
+      .map((request) => ({ at: request.asked_at, key: `${child.id}:${request.id}`, child, request })),
+  )
+  return [...own, ...children].toSorted((a, b) => a.at - b.at)
 }
 
 /**
@@ -459,14 +496,28 @@ function Disclosure({ icon, label, children }: { icon: React.ReactNode; label: R
   )
 }
 
+/** A question of a sub-agent, answered on the sub-agent: the answer goes straight to it. */
+function SubagentQuestion({ child, request }: { child: Agent; request: InputRequest }) {
+  const answer = useMutation({ ...answerInputMutation(), onError: (error) => toast.error(problemMessage(error)) })
+  const send = (body: AnswerInputRequest) => {
+    if (!answer.isPending) answer.mutate({ path: { id: child.id, request_id: request.id }, body })
+  }
+  return <QuestionCard request={request} asker={child} busy={answer.isPending} onAnswer={send} onDismiss={() => send({})} />
+}
+
+/** Who asks a question: the agent of the conversation, or one of its sub-agents. */
+type Asker = Pick<Agent, 'name' | 'avatar'>
+
 /** A question the agent is waiting on: a request to take over its computer, or any other. */
 function InputCard({
   request,
+  asker,
   onTakeOver,
   heldBy,
   ...props
 }: {
   request: InputRequest | undefined
+  asker: Asker
   busy: boolean
   onAnswer: (payload: InputPayload) => void
   onDismiss: () => void
@@ -476,16 +527,18 @@ function InputCard({
   if (request?.kind === 'takeover') {
     return <TakeoverCard request={request} heldBy={heldBy} onTakeOver={onTakeOver} {...props} />
   }
-  return <QuestionCard request={request} {...props} />
+  return <QuestionCard request={request} asker={asker} {...props} />
 }
 
 function QuestionCard({
   request,
+  asker,
   busy,
   onAnswer,
   onDismiss,
 }: {
   request: InputRequest | undefined
+  asker: Asker
   busy: boolean
   onAnswer: (payload: InputPayload) => void
   onDismiss: () => void
@@ -493,6 +546,10 @@ function QuestionCard({
   if (!request) return null
   return (
     <div className="grid gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4 text-sm">
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <AgentAvatar avatar={asker.avatar} className="size-5 shrink-0" />
+        <span className="truncate">{asker.name} asks</span>
+      </p>
       <p className="flex items-start gap-2 font-medium">
         <MessageCircleQuestionIcon className="mt-0.5 size-4 shrink-0 text-amber-500" />
         <span className="whitespace-pre-wrap">{request.title || 'The agent needs your input.'}</span>

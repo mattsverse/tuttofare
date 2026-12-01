@@ -37,6 +37,11 @@ Text boxes grow with what you type: Enter starts a new line, and Ctrl+Enter (⌘
 button sends. When the agent allows it, you can add a note to your pick, or skip the options and answer in
 your own words.
 
+An agent can ask up to 10 questions at once, such as a round of questions about a plan. They come one at a
+time, with Back and Next (Ctrl+Enter or ⌘+Enter goes to the next one), and every question needs an answer.
+After the last one, a review lists your answers: pick one to change it, then Send them all. Dismissing the
+form tells the agent you did not answer.
+
 ## What every agent can do for itself
 
 Besides pi's own tools (files, shell and search in its working directory), each agent gets:
@@ -66,8 +71,9 @@ optionally, a name and model, and returns at once. A sub-agent:
   gets its instructions, connectors and skills;
 - runs on the model the parent names, else the agent's **Sub-agent model** setting, else the parent's own model.
   If the sub-agent model is unavailable, it runs on the parent's model and a warning says so;
-- has the computer tools and `message_parent`, but cannot ask people questions, change its profile or message
-  other agents;
+- has the computer tools, `message_parent` and `ask_user`, but cannot change its profile or message other
+  agents. Its questions to people appear in its parent's conversation, labelled with its name, and your answer
+  goes straight to it; the parent only sees that it is waiting for you;
 - reports back each time it settles: its last message is delivered to the parent;
 - stops after 10 minutes idle, and is deleted 10 minutes after reporting unless given new work.
 

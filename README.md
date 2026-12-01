@@ -117,7 +117,10 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   `apps/server/src/agents/ask_user.ts`). With a `type` (`confirm`, `choice`, `multi_choice`, `text`), its
   question is an `editor` dialog titled `tuttofare:ask` that the supervisor shows as a typed question
   (`agents/ask.rs`; `status.pending_input` marks it with `ask`, and answers add `selected` and `note`), checks the answer against, and answers
-  with JSON (`{"answer": …}` or `{"selected": […]}`, plus `note`). `status.settled_at` is when the agent last finished work.
+  with JSON (`{"answer": …}` or `{"selected": […]}`, plus `note`). With `questions` (1 to 10 typed questions,
+  instead of `question`) it asks them as one form: `status.pending_input` holds one request of kind `form` with
+  the `questions`, answered with `answers` (one per question, in order), and the agent gets `{"answers": […]}`,
+  or `{"cancelled": true}` when dismissed. Each request has `asked_at`. `status.settled_at` is when the agent last finished work.
 - Profiles: each agent has a `description` and a [DiceBear](https://www.dicebear.com) `avatar` (a style
   from `AvatarStyle` and a seed). The web app draws avatars itself with `@dicebear/core`, loading each style
   on demand; nothing is sent to DiceBear's servers.
@@ -162,8 +165,10 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   and returns at once; `list_subagents`, `message_subagent` (`urgent` steers: pi reads it after the
   current step) and `stop_subagent` follow up. A sub-agent shares the working directory and computer
   of the agent at the top of its tree (unless on a separate computer, below), gets its parent's instructions, connectors and skills, and has
-  only the computer tools and `message_parent`: no `ask_user` (questions go to the parent, which
-  orchestrates), no self-management, no messages to other agents. Its model is the one
+  only the computer tools, `message_parent` and `ask_user`: no self-management, no messages to other agents.
+  Its `ask_user` questions go to the person directly: the web app shows them in the parent's conversation,
+  labelled with the sub-agent's name, and answers them on the sub-agent; `list_subagents` tells the parent it is
+  `waiting_for_person`. They never time out; stopping the sub-agent withdraws them. Its model is the one
   `spawn_subagent` names, else the parent's `subagent_model` (set in its settings; applies to later
   spawns only), else the parent's own. An unavailable `subagent_model` falls back to the parent's
   model: the spawn result carries a `warning`, and the sub-agent's first message is headed `[model

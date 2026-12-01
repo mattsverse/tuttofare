@@ -112,11 +112,15 @@ export type AgentStatusEvent = {
 
 /**
  * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
- * `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
+ * `confirmed` for `confirm`, `answers` for a `form`, or none of them to dismiss the question. A `takeover` takes a `value` (a
  * note for the agent, may be empty) once done, which also hands back control, or neither to
  * decline.
  */
 export type AnswerInputRequest = {
+    /**
+     * For a `form`: one answer per question, in order.
+     */
+    answers?: Array<FormAnswer> | null;
     confirmed?: boolean | null;
     /**
      * The question's `fields` filled in, by name. They go with its first option.
@@ -710,6 +714,33 @@ export type FinishPasskeySignIn = {
 };
 
 /**
+ * The answer to one question of a `form`, as to a typed question on its own: one of `value`,
+ * `confirmed` or `selected`, and a `note` where the question has `allow_other`.
+ */
+export type FormAnswer = {
+    confirmed?: boolean | null;
+    note?: string | null;
+    selected?: Array<string> | null;
+    value?: string | null;
+};
+
+/**
+ * One question of a form (`InputKind::Form`). It is answered like a typed question on its own:
+ * picks as `selected` (one for `choice`), yes or no as `confirmed`, words as `value`, and with
+ * `allow_other` a `note` with a pick, or a `value` instead.
+ */
+export type FormQuestion = {
+    allow_other: boolean;
+    ask: AskType;
+    /**
+     * The options for `choice` and `multi_choice`; the labels of the yes and no buttons for
+     * `confirm`.
+     */
+    options: Array<string>;
+    title: string;
+};
+
+/**
  * A header to send. Without a `value`, an existing header of that name keeps its value.
  */
 export type HeaderInput = {
@@ -784,7 +815,7 @@ export type InputFormat = 'password' | 'uri';
 /**
  * The kind of answer a question expects.
  */
-export type InputKind = 'select' | 'multi_select' | 'confirm' | 'input' | 'editor' | 'takeover';
+export type InputKind = 'select' | 'multi_select' | 'confirm' | 'input' | 'editor' | 'takeover' | 'form';
 
 /**
  * A question pi asked through an extension dialog, waiting for a person.
@@ -795,6 +826,10 @@ export type InputRequest = {
      */
     allow_other: boolean;
     ask?: AskType | null;
+    /**
+     * When it was asked, in epoch milliseconds.
+     */
+    asked_at: number;
     /**
      * When pi gives up and answers by itself, in epoch milliseconds.
      */
@@ -814,6 +849,10 @@ export type InputRequest = {
     owners_only: boolean;
     placeholder?: string | null;
     prefill?: string | null;
+    /**
+     * The questions of a `form`, in order. Empty for other kinds.
+     */
+    questions: Array<FormQuestion>;
     /**
      * A connector to sign in to. The question answers itself once someone has signed in.
      */

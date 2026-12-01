@@ -477,3 +477,75 @@ async fn checks_typed_answers_and_hands_the_agent_json() {
         json!({"selected": ["eu", "asia"], "note": "eu first"})
     );
 }
+
+#[tokio::test]
+async fn answers_a_form_of_questions_at_once() {
+    let app = test_app().await;
+    let id = app.create_agent().await;
+    app.wait_for(&id, is_state("running")).await;
+
+    app.call(
+        "POST",
+        &format!("/api/v1/agents/{id}/messages"),
+        Some(json!({"message": "form"})),
+    )
+    .await;
+    let agent = app
+        .wait_for(&id, |status| {
+            status["pending_input"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+        })
+        .await;
+    let form = &agent["status"]["pending_input"][0];
+    assert_eq!(form["kind"], "form");
+    assert_eq!(form["questions"][0]["ask"], "confirm");
+    assert_eq!(form["questions"][0]["options"], json!(["Yes", "No"]));
+    assert_eq!(form["questions"][1]["ask"], "choice");
+    assert_eq!(form["questions"][1]["allow_other"], true);
+
+    let answer = format!("/api/v1/agents/{id}/input/ui-3");
+    for wrong in [
+        json!({"value": "yes"}),
+        json!({"answers": [{"confirmed": true}]}),
+        json!({"answers": [{"confirmed": true}, {"selected": ["mars"]}]}),
+        json!({"answers": [{"confirmed": true, "value": "x"}, {"selected": ["eu"]}]}),
+        json!({"answers": [{"confirmed": true, "note": "n"}, {"selected": ["eu"]}]}),
+        json!({"answers": [{"confirmed": true}, {"selected": ["eu"]}], "note": "n"}),
+    ] {
+        let (status, problem) = app.call("POST", &answer, Some(wrong.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        assert_eq!(problem["code"], "invalid_answer", "{wrong}");
+    }
+
+    let (status, _) = app
+        .call(
+            "POST",
+            &answer,
+            Some(json!({"answers": [{"confirmed": true}, {"selected": ["us"], "note": "west"}]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let path = app.dir.path().join("agents").join(&id).join("home/answers");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let sent: Value = loop {
+        if let Some(line) = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .next()
+        {
+            break serde_json::from_str(line).unwrap();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no answer reached pi"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(sent["id"], "ui-3");
+    let value: Value = serde_json::from_str(sent["value"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        value,
+        json!({"answers": [{"answer": "yes"}, {"selected": ["us"], "note": "west"}]})
+    );
+}

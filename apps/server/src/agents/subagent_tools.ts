@@ -77,7 +77,7 @@ export default function tuttofareSubagents(pi: ExtensionAPI) {
     name: 'list_subagents',
     label: 'List sub-agents',
     description:
-      'List your sub-agents: id, name, task, state (working, done, failed or cancelled), whether they are running and busy, and their last report.',
+      'List your sub-agents: id, name, task, state (working, done, failed or cancelled), whether they are running and busy, whether they wait for the person to answer their question (waiting_for_person; the person answers them directly), and their last report.',
     parameters: Type.Object({}),
   })
 

@@ -507,6 +507,7 @@ mod tests {
             kind: InputKind::Select,
             title: "Deploy now?".into(),
             options: vec!["Yes".into(), "Later".into()],
+            asked_at: 1,
             ..InputRequest::new("ui-1".into())
         }
     }

@@ -1,10 +1,19 @@
 import type { InputRequest } from '@tuttofare/api'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ApprovalQuestion } from '@/components/ApprovalQuestion'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import type { InputPayload } from '@/lib/agui'
-import { isApproval, pickPayload } from '@/lib/questions'
+import { type FormAnswer as FormAnswerPayload, type InputPayload, zFormAnswer } from '@/lib/agui'
+import {
+  type Draft,
+  type FormQuestion,
+  describeAnswer,
+  draftAnswer,
+  emptyDraft,
+  formQuestionRequest,
+  isApproval,
+  pickPayload,
+} from '@/lib/questions'
 import { cn } from '@/lib/utils'
 
 const SEND_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl'
@@ -88,7 +97,241 @@ export function QuestionAnswer({
     return <PickAnswer request={request} busy={busy} onAnswer={onAnswer} />
   }
   if (request.kind === 'input' || request.kind === 'editor') return <TextAnswer request={request} busy={busy} onAnswer={onAnswer} />
+  if (request.kind === 'form') return <FormAnswer key={request.id} request={request} busy={busy} onAnswer={onAnswer} />
   return null
+}
+
+/**
+ * A form of typed questions. One question looks like a question on its own; several go one at a
+ * time (Back keeps what was given), then a review of every answer that sends them all.
+ */
+function FormAnswer({
+  request,
+  busy,
+  onAnswer,
+}: {
+  request: InputRequest
+  busy: boolean
+  onAnswer: (payload: InputPayload) => void
+}) {
+  const { questions } = request
+  const [drafts, setDrafts] = useState<readonly Draft[]>(() => questions.map(() => emptyDraft))
+  // `questions.length` is the review.
+  const [step, setStep] = useState(0)
+  // Editing an answer picked from the review goes back to it.
+  const [fromReview, setFromReview] = useState(false)
+  const form = useRef<HTMLFormElement>(null)
+  // Moving to another step drops the focused control (a text box, a review item), which would
+  // leave the focus on the page, out of reach of Ctrl/⌘+Enter: keep it in the form.
+  const moved = useRef(false)
+  useEffect(() => {
+    if (!moved.current) return
+    moved.current = false
+    if (!form.current?.contains(document.activeElement)) form.current?.querySelector<HTMLElement>('button[type="submit"]')?.focus()
+  })
+  const goTo = (next: number) => {
+    moved.current = true
+    setStep(next)
+  }
+  const [only] = questions
+  if (questions.length === 1 && only) {
+    return (
+      <QuestionAnswer
+        request={formQuestionRequest(request, only)}
+        busy={busy}
+        onAnswer={(payload) => onAnswer({ answers: [zFormAnswer.parse(payload)] })}
+      />
+    )
+  }
+
+  const answers = questions.map((question, index) => draftAnswer(question, drafts[index] ?? emptyDraft))
+  const reviewing = step >= questions.length
+  const question = questions[step]
+  const ready = reviewing ? answers.every(Boolean) : answers[step] !== undefined
+  const advance = () => {
+    if (busy || !ready) return
+    if (reviewing) {
+      onAnswer({ answers: answers.flatMap((answer) => answer ?? []) })
+    } else {
+      goTo(fromReview ? questions.length : step + 1)
+    }
+  }
+
+  return (
+    <form
+      ref={form}
+      className="grid gap-3"
+      aria-label={reviewing ? 'Review your answers' : `Question ${step + 1} of ${questions.length}`}
+      onSubmit={(event) => {
+        event.preventDefault()
+        advance()
+      }}
+      onKeyDown={(event) => {
+        // The text boxes send the form themselves.
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          advance()
+        }
+      }}
+    >
+      <p className="text-xs text-muted-foreground" aria-live="polite">
+        {reviewing ? 'Review your answers' : `Question ${step + 1} of ${questions.length}`}
+      </p>
+      {reviewing || !question ? (
+        <FormReview
+          questions={questions}
+          answers={answers}
+          busy={busy}
+          onEdit={(index) => {
+            goTo(index)
+            setFromReview(true)
+          }}
+        />
+      ) : (
+        <FormStep
+          // A fresh step for each question: its note box and focus start over.
+          key={step}
+          question={question}
+          draft={drafts[step] ?? emptyDraft}
+          busy={busy}
+          onChange={(draft) => setDrafts((current) => current.map((old, index) => (index === step ? draft : old)))}
+        />
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {step > 0 && (
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => goTo(step - 1)}>
+            Back
+          </Button>
+        )}
+        <Button type="submit" size="sm" disabled={busy || !ready}>
+          {reviewing ? 'Send' : fromReview || step === questions.length - 1 ? 'Review' : 'Next'}
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {SEND_KEY}+Enter for {reviewing ? 'Send' : 'Next'}
+        </span>
+      </div>
+    </form>
+  )
+}
+
+/** Every question of a form with its answer; picking one goes back to edit it. */
+function FormReview({
+  questions,
+  answers,
+  busy,
+  onEdit,
+}: {
+  questions: readonly FormQuestion[]
+  answers: readonly (FormAnswerPayload | undefined)[]
+  busy: boolean
+  onEdit: (index: number) => void
+}) {
+  return (
+    <ol className="grid gap-1.5">
+      {questions.map((question, index) => {
+        const answer = answers[index]
+        return (
+          // Questions never move: the position is their identity.
+          // react-doctor-disable-next-line react-doctor/no-array-index-as-key
+          <li key={index}>
+            <button
+              type="button"
+              className="grid w-full cursor-pointer gap-0.5 rounded-lg border bg-background px-3 py-2 text-left hover:bg-muted/50 disabled:cursor-default"
+              disabled={busy}
+              onClick={() => onEdit(index)}
+            >
+              <span className="text-xs text-muted-foreground">
+                {index + 1}. {question.title}
+              </span>
+              <span className="whitespace-pre-wrap">{answer ? describeAnswer(question, answer) : 'No answer'}</span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** The controls for one question of a form, showing `draft` and reporting each change. */
+function FormStep({
+  question,
+  draft,
+  busy,
+  onChange,
+}: {
+  question: FormQuestion
+  draft: Draft
+  busy: boolean
+  onChange: (draft: Draft) => void
+}) {
+  const noteId = useId()
+  const multiple = question.ask === 'multi_choice'
+  const picked = new Set(draft.picked)
+  return (
+    <div className="grid gap-3">
+      <p className="font-medium whitespace-pre-wrap">{question.title}</p>
+      {question.ask === 'text' ? (
+        <AnswerBox
+          autoFocus
+          value={draft.text}
+          readOnly={busy}
+          placeholder="Your answer"
+          aria-label="Your answer"
+          onChange={(event) => onChange({ ...draft, text: event.target.value })}
+        />
+      ) : multiple ? (
+        <fieldset className="grid gap-2" disabled={busy}>
+          <legend className="sr-only">Pick any</legend>
+          {question.options.map((label, index) => (
+            <label key={label} className="flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4 shrink-0 accent-primary"
+                checked={picked.has(index)}
+                onChange={(event) => {
+                  const next = new Set(picked)
+                  if (event.target.checked) next.add(index)
+                  else next.delete(index)
+                  onChange({ ...draft, picked: [...next] })
+                }}
+              />
+              <span className="whitespace-pre-wrap">{label}</span>
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Pick one">
+          {question.options.map((label, index) => (
+            <Button
+              key={label}
+              type="button"
+              aria-pressed={picked.has(index)}
+              size="sm"
+              variant={picked.has(index) ? 'default' : 'outline'}
+              disabled={busy}
+              onClick={() => onChange({ ...draft, picked: picked.has(index) ? [] : [index] })}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {question.allow_other && (
+        <div className="grid gap-1.5">
+          <label htmlFor={noteId} className="text-xs text-muted-foreground">
+            Add a note, or answer in your own words
+          </label>
+          <AnswerBox
+            id={noteId}
+            value={draft.text}
+            placeholder="Optional"
+            disabled={busy}
+            onChange={(event) => onChange({ ...draft, text: event.target.value })}
+          />
+        </div>
+      )}
+    </div>
+  )
 }
 
 /**

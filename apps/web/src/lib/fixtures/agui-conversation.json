@@ -57,6 +57,7 @@
             "tuttofare:inputRequest": {
               "allow_other": false,
               "ask": null,
+              "asked_at": 1,
               "expires_at": null,
               "fields": [],
               "id": "ui-1",
@@ -69,6 +70,7 @@
               "owners_only": false,
               "placeholder": null,
               "prefill": null,
+              "questions": [],
               "sign_in_connector_id": null,
               "title": "Deploy now?"
             }
