@@ -14,18 +14,18 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { LibraryIcon, PlusIcon, XIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { zAuthKind, zExposure } from '@tuttofare/api/zod'
 import { ConnectorCatalog } from '@/components/ConnectorCatalog'
 import { Field } from '@/components/Field'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { queryClient } from '@/lib/query'
 import { useIsSpaceOwner, useSpacePath } from '@/lib/space'
-import { OwnersOnlyNote } from '@/routes/SettingsLayout'
+import { OwnersOnlyNote } from '@/components/OwnersOnlyNote'
 import { cn } from '@/lib/utils'
 
 const selectClass = 'h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm dark:bg-input/30'
@@ -59,6 +59,8 @@ export function ConnectorsPage() {
   const owner = useIsSpaceOwner()
   const [editing, setEditing] = useState<Connector | 'new' | 'catalog' | null>(null)
   const [params, setParams] = useSearchParams()
+  // Settings shows every section at once; a sign-in returns to /settings/connectors, so only this one answers it.
+  const { section } = useParams()
   const signIn = useSignIn()
   const installed = (connector: Connector) => {
     void refresh()
@@ -71,17 +73,16 @@ export function ConnectorsPage() {
   useEffect(() => {
     const connected = params.get('connected')
     const error = params.get('error')
-    if (!connected && !error) return
-    if (connected) toast.success('Signed in. Agents using this connector can use it now.')
-    if (error) toast.error(error)
+    if (section !== 'connectors' || (!connected && !error)) return
+    if (connected) toast.success('Signed in. Agents using this connector can use it now.', { id: 'connectors-sign-in' })
+    if (error) toast.error(error, { id: 'connectors-sign-in' })
     setParams({}, { replace: true })
     void refresh()
-  }, [params, setParams])
+  }, [params, section, setParams])
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Connectors</CardTitle>
         <CardDescription>
           MCP servers the space's agents can use, such as GitHub, Linear or your own tools. Connect one here, then turn
           it on for an agent in its details. One sign-in serves the whole space. Credentials stay in Tuttofare: agents

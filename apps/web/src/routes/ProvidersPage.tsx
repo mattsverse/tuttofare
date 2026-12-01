@@ -24,7 +24,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { formText } from '@/lib/form'
 import { queryClient } from '@/lib/query'
 import { useIsSpaceOwner, useSpacePath } from '@/lib/space'
-import { OwnersOnlyNote } from '@/routes/SettingsLayout'
+import { OwnersOnlyNote } from '@/components/OwnersOnlyNote'
 
 const selectClass = 'h-8 w-full rounded-lg border border-input bg-transparent px-2 text-sm dark:bg-input/30'
 
@@ -102,7 +102,6 @@ function BuiltinProviders() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Providers</CardTitle>
         <CardDescription>
           {external
             ? 'A provider is connected when the space’s Infisical project has its key, under the variable shown. Add or change keys in Infisical; running agents pick up a new key when they restart.'

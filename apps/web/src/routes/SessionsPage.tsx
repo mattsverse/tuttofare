@@ -2,7 +2,7 @@ import { listSessionsOptions, listSessionsQueryKey, revokeSessionMutation } from
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { queryClient } from '@/lib/query'
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -19,10 +19,7 @@ export function SessionsPage() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Sessions</CardTitle>
-      </CardHeader>
-      <CardContent className="grid gap-3">
+      <CardContent className="grid grid-cols-[minmax(0,1fr)] gap-3">
         {sessions.data?.map((session) => (
           <div key={session.id} className="flex items-center gap-4 rounded-lg border p-3 text-sm">
             <div className="min-w-0 flex-1">

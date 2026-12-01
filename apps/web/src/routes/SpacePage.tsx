@@ -59,7 +59,6 @@ function NameCard({ space }: { space: Space }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Space</CardTitle>
         <CardDescription>
           Agents, connectors, model providers, computers and secrets belong to the space. Agents only see and message
           agents of their own space.

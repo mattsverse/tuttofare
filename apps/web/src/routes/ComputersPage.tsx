@@ -10,16 +10,16 @@ import {
 } from '@tuttofare/api'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { BoatLogo } from '@/components/BoatLogo'
 import { Field } from '@/components/Field'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { formText } from '@/lib/form'
 import { queryClient } from '@/lib/query'
 import { useIsSpaceOwner, useSpaceId, useSpacePath } from '@/lib/space'
-import { OwnersOnlyNote } from '@/routes/SettingsLayout'
+import { OwnersOnlyNote } from '@/components/OwnersOnlyNote'
 import { cn } from '@/lib/utils'
 
 const onError = (error: unknown) => toast.error(problemMessage(error))
@@ -50,22 +50,23 @@ export function ComputersPage() {
   const providers = useQuery(listComputerProvidersOptions(spacePath))
   const owner = useIsSpaceOwner()
   const [params, setParams] = useSearchParams()
+  // Settings shows every section at once; a sign-in returns to /settings/computers, so only this one answers it.
+  const { section } = useParams()
 
   // Where a sign-in ends: `?connected=<kind>` or `?error=<message>`.
   useEffect(() => {
     const connected = params.get('connected')
     const error = params.get('error')
-    if (!connected && !error) return
-    if (connected) toast.success('Signed in. New computers can run on this account now.')
-    if (error) toast.error(error)
+    if (section !== 'computers' || (!connected && !error)) return
+    if (connected) toast.success('Signed in. New computers can run on this account now.', { id: 'computers-sign-in' })
+    if (error) toast.error(error, { id: 'computers-sign-in' })
     setParams({}, { replace: true })
     void queryClient.invalidateQueries({ queryKey: listComputerProvidersQueryKey(spacePath) })
-  }, [params, setParams, spacePath])
+  }, [params, section, setParams, spacePath])
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Computers</CardTitle>
         <CardDescription>
           Where the space's agents' computers run. New computers use the default provider; a computer stays on the
           provider it was made on.

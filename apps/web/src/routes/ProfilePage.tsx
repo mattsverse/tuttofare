@@ -14,7 +14,7 @@ import { KeyRoundIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { UserAvatar } from '@/components/UserAvatar'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { formText } from '@/lib/form'
 import { addPasskey, browserSupportsPasskeys, isPasskeyCancel } from '@/lib/passkeys'
@@ -32,9 +32,6 @@ export function ProfilePage() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Profile</CardTitle>
-      </CardHeader>
       <CardContent className="grid gap-4">
         <div className="flex items-center gap-4">
           <UserAvatar user={user} className="size-16" />

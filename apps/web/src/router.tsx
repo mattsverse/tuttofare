@@ -3,18 +3,10 @@ import { useCurrentUser } from '@/lib/session'
 import { AppLayout, PageBody, PageHeader } from '@/routes/AppLayout'
 import { AgentPage } from '@/routes/AgentPage'
 import { AgentsPage } from '@/routes/AgentsPage'
-import { ComputersPage } from '@/routes/ComputersPage'
-import { ConnectorsPage } from '@/routes/ConnectorsPage'
 import { InvitePage } from '@/routes/InvitePage'
 import { LoginPage } from '@/routes/LoginPage'
-import { ProfilePage } from '@/routes/ProfilePage'
-import { ProvidersPage } from '@/routes/ProvidersPage'
-import { SecretsPage } from '@/routes/SecretsPage'
-import { SessionsPage } from '@/routes/SessionsPage'
-import { SettingsLayout } from '@/routes/SettingsLayout'
+import { SettingsPage } from '@/routes/SettingsPage'
 import { SetupPage } from '@/routes/SetupPage'
-import { SkillsPage } from '@/routes/SkillsPage'
-import { SpacePage } from '@/routes/SpacePage'
 import { RouteError } from '@/routes/RouteError'
 import { NewSpacePage, SpaceGate, SpaceRedirect } from '@/routes/SpaceRoutes'
 
@@ -68,19 +60,9 @@ export const router = createBrowserRouter([
                     children: [{ index: true, element: <AgentsPage /> }],
                   },
                   {
-                    path: 'settings',
-                    element: <SettingsLayout />,
-                    children: [
-                      { index: true, element: <Navigate to="space" replace /> },
-                      { path: 'space', element: <SpacePage /> },
-                      { path: 'providers', element: <ProvidersPage /> },
-                      { path: 'computers', element: <ComputersPage /> },
-                      { path: 'connectors', element: <ConnectorsPage /> },
-                      { path: 'skills', element: <SkillsPage /> },
-                      { path: 'secrets', element: <SecretsPage /> },
-                      { path: 'profile', element: <ProfilePage /> },
-                      { path: 'sessions', element: <SessionsPage /> },
-                    ],
+                    // One page of every section; `settings/<section>` opens it at that section.
+                    path: 'settings/:section?',
+                    element: <SettingsPage />,
                   },
                 ],
               },
