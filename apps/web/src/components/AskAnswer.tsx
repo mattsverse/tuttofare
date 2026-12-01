@@ -1,8 +1,10 @@
 import type { InputRequest } from '@tuttofare/api'
 import { useId, useState } from 'react'
+import { ApprovalQuestion } from '@/components/ApprovalQuestion'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import type { InputPayload } from '@/lib/agui'
+import { isApproval, pickPayload } from '@/lib/questions'
 import { cn } from '@/lib/utils'
 
 const SEND_KEY = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl'
@@ -71,6 +73,24 @@ export function TextAnswer({
   )
 }
 
+/** The answering controls that fit the question: approval, picking, or text. Takeovers are handled elsewhere. */
+export function QuestionAnswer({
+  request,
+  busy,
+  onAnswer,
+}: {
+  request: InputRequest
+  busy: boolean
+  onAnswer: (payload: InputPayload) => void
+}) {
+  if (request.kind === 'select' && isApproval(request)) return <ApprovalQuestion request={request} busy={busy} onAnswer={onAnswer} />
+  if (request.kind === 'confirm' || request.kind === 'multi_select' || request.kind === 'select') {
+    return <PickAnswer request={request} busy={busy} onAnswer={onAnswer} />
+  }
+  if (request.kind === 'input' || request.kind === 'editor') return <TextAnswer request={request} busy={busy} onAnswer={onAnswer} />
+  return null
+}
+
 /**
  * Picking from options: `confirm` (yes or no, labels in `options`), `select` (one) and
  * `multi_select` (any, as checkboxes). Without `allow_other`, a confirm or a select answers with
@@ -96,14 +116,12 @@ export function PickAnswer({
     const extra = text.trim() ? { note: text } : {}
     if (indices.length === 0) {
       if (text.trim()) onAnswer({ value: text })
-    } else if (confirm) {
-      onAnswer({ confirmed: indices[0] === 0, ...extra })
     } else if (multiple) {
       onAnswer({ selected: indices.flatMap((index) => labels[index] ?? []), ...extra })
     } else {
-      // A typed question tells a pick from typed words; pi's own select takes the option as a value.
-      const label = labels[indices[0] ?? 0] ?? ''
-      onAnswer(request.ask == null ? { value: label } : { selected: [label], ...extra })
+      // pi's own select takes no note.
+      const payload = pickPayload(request, indices[0] ?? 0)
+      onAnswer(request.kind === 'select' && request.ask == null ? payload : { ...payload, ...extra })
     }
   }
 

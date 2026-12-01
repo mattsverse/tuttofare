@@ -13,7 +13,7 @@ import { useId, useState } from 'react'
 import { toast } from 'sonner'
 import { Field } from '@/components/Field'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { agentSkillLists } from '@/lib/agent-activity'
@@ -47,7 +47,6 @@ export function SkillsPage() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Skills</CardTitle>
         <CardDescription>
           Instructions for a kind of task, such as how to ship a release. An agent sees the name and description of
           each skill turned on for it, and reads the rest when a task calls for it. Agents also save skills of their

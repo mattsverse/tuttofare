@@ -47,7 +47,6 @@ export function SecretsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Secrets</CardTitle>
           <CardDescription>
             Environment variables for the space's agents, such as <code>ANTHROPIC_API_KEY</code> or <code>OPENAI_API_KEY</code>
             .{' '}

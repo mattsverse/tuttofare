@@ -20,8 +20,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AgentApprovals, useRevealedUrls } from '@/components/AgentApprovals'
 import { AgentAvatar } from '@/components/AgentAvatar'
-import { ApprovalQuestion } from '@/components/ApprovalQuestion'
-import { PickAnswer, TextAnswer } from '@/components/AskAnswer'
+import { QuestionAnswer } from '@/components/AskAnswer'
 import { Markdown } from '@/components/Markdown'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Button } from '@/components/ui/button'
@@ -460,11 +459,6 @@ function Disclosure({ icon, label, children }: { icon: React.ReactNode; label: R
   )
 }
 
-/** Tuttofare's own questions that need more than picking an option. */
-function isApproval(request: InputRequest): boolean {
-  return request.fields.length > 0 || request.owners_only || Boolean(request.sign_in_connector_id)
-}
-
 /** A question the agent is waiting on: a request to take over its computer, or any other. */
 function InputCard({
   request,
@@ -504,13 +498,7 @@ function QuestionCard({
         <span className="whitespace-pre-wrap">{request.title || 'The agent needs your input.'}</span>
       </p>
       {request.message && <p className="whitespace-pre-wrap text-muted-foreground">{request.message}</p>}
-      {request.kind === 'select' && isApproval(request) && (
-        <ApprovalQuestion request={request} busy={busy} onAnswer={onAnswer} />
-      )}
-      {(request.kind === 'confirm' || request.kind === 'multi_select' || (request.kind === 'select' && !isApproval(request))) && (
-        <PickAnswer request={request} busy={busy} onAnswer={onAnswer} />
-      )}
-      {(request.kind === 'input' || request.kind === 'editor') && <TextAnswer request={request} busy={busy} onAnswer={onAnswer} />}
+      <QuestionAnswer request={request} busy={busy} onAnswer={onAnswer} />
       <div className="flex items-center gap-3 text-xs text-muted-foreground">
         <button type="button" className="underline underline-offset-4 hover:text-foreground" disabled={busy} onClick={onDismiss}>
           Dismiss
