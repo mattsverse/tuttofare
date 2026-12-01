@@ -86,7 +86,7 @@ async fn subagents_work_and_report_to_their_parent() {
     assert_eq!(prompt_text(&prompts[0]), "count");
     let extensions = |agent: &str| home(&app, agent).join(".pi/agent/extensions");
     assert!(extensions(&child).join("tuttofare-parent.ts").exists());
-    assert!(!extensions(&child).join("tuttofare-ask-user.ts").exists());
+    assert!(extensions(&child).join("tuttofare-ask-user.ts").exists());
     assert!(!extensions(&child).join("tuttofare-tools.ts").exists());
     assert!(!extensions(&child).join("tuttofare-subagents.ts").exists());
     assert!(extensions(&parent).join("tuttofare-subagents.ts").exists());
@@ -1151,4 +1151,64 @@ async fn overlapping_reports_copy_outputs_one_at_a_time() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+}
+
+#[tokio::test]
+async fn subagents_ask_the_person_directly() {
+    let app = test_app().await;
+    let parent = app.create_agent().await;
+    app.wait_for(&parent, is_state("running")).await;
+
+    let spawned = spawn(&app, &parent, "Ask around", "form").await;
+    let child = spawned["result"]["id"].as_str().unwrap().to_owned();
+    let asking = app
+        .wait_for(&child, |status| {
+            status["pending_input"]
+                .as_array()
+                .is_some_and(|p| !p.is_empty())
+        })
+        .await;
+    assert_eq!(asking["status"]["pending_input"][0]["kind"], "form");
+
+    // The parent only learns that its sub-agent waits for the person.
+    let listed = tool(
+        &app,
+        &parent,
+        json!({"tool": "list_subagents", "params": {}}),
+    )
+    .await;
+    assert_eq!(listed["result"][0]["waiting_for_person"], true, "{listed}");
+    assert_eq!(listed["result"][0]["busy"], true, "{listed}");
+
+    let (status, _) = app
+        .call(
+            "POST",
+            &format!("/api/v1/agents/{child}/input/ui-3"),
+            Some(json!({"answers": [{"confirmed": false}, {"value": "mars"}]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let answers = home(&app, &child).join("answers");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !answers.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no answer reached the sub-agent"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let sent: Value = serde_json::from_str(
+        std::fs::read_to_string(&answers)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let value: Value = serde_json::from_str(sent["value"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        value,
+        json!({"answers": [{"answer": "no"}, {"answer": "mars"}]})
+    );
+    assert!(!home(&app, &parent).join("answers").exists());
 }

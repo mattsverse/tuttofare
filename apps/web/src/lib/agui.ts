@@ -11,11 +11,22 @@ import * as z from 'zod/mini'
 /** Interrupts carry the agent's question here, so the page can render the right form. */
 export const INPUT_REQUEST_KEY = 'tuttofare:inputRequest'
 
+/** The answer to one question of a form: like the answer to a typed question on its own. */
+export const zFormAnswer = z.object({
+  value: z.optional(z.string()),
+  confirmed: z.optional(z.boolean()),
+  selected: z.optional(z.array(z.string())),
+  note: z.optional(z.string()),
+})
+export type FormAnswer = z.infer<typeof zFormAnswer>
+
 /** What an answer to an interrupt carries; `answerInput` takes the same fields. */
 export const zInputPayload = z.union([
   z.object({ value: z.string(), note: z.optional(z.string()), fields: z.optional(z.record(z.string(), z.string())) }),
   z.object({ confirmed: z.boolean(), note: z.optional(z.string()) }),
   z.object({ selected: z.array(z.string()), note: z.optional(z.string()) }),
+  // A form: one answer per question, in order.
+  z.object({ answers: z.array(zFormAnswer) }),
 ])
 export type InputPayload = z.infer<typeof zInputPayload>
 

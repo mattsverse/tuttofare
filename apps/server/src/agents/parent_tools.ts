@@ -14,7 +14,7 @@ export default function tuttofareParent(pi: ExtensionAPI) {
     description:
       'Send a message to the agent that started you: a question you cannot continue without, or news it needs before your report. Its answer arrives later as a new message. Your final message is sent to it automatically, so do not use this to report that you are done.',
     promptGuidelines: [
-      'If you need a decision to continue, call message_parent with the question and end your turn; do not guess on anything that matters.',
+      'If you need a decision from the agent that started you, call message_parent with the question and end your turn; do not guess on anything that matters. Ask the person with ask_user only for what the person alone can decide.',
     ],
     parameters: Type.Object({ message: Type.String({ minLength: 1 }) }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

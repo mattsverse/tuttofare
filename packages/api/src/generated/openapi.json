@@ -6023,8 +6023,18 @@
       },
       "AnswerInputRequest": {
         "type": "object",
-        "description": "An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,\n`confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a\nnote for the agent, may be empty) once done, which also hands back control, or neither to\ndecline.",
+        "description": "An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,\n`confirmed` for `confirm`, `answers` for a `form`, or none of them to dismiss the question. A `takeover` takes a `value` (a\nnote for the agent, may be empty) once done, which also hands back control, or neither to\ndecline.",
         "properties": {
+          "answers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/FormAnswer"
+            },
+            "description": "For a `form`: one answer per question, in order."
+          },
           "confirmed": {
             "type": [
               "boolean",
@@ -7294,6 +7304,67 @@
           }
         }
       },
+      "FormAnswer": {
+        "type": "object",
+        "description": "The answer to one question of a `form`, as to a typed question on its own: one of `value`,\n`confirmed` or `selected`, and a `note` where the question has `allow_other`.",
+        "properties": {
+          "confirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selected": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "FormQuestion": {
+        "type": "object",
+        "description": "One question of a form (`InputKind::Form`). It is answered like a typed question on its own:\npicks as `selected` (one for `choice`), yes or no as `confirmed`, words as `value`, and with\n`allow_other` a `note` with a pick, or a `value` instead.",
+        "required": [
+          "ask",
+          "title",
+          "options",
+          "allow_other"
+        ],
+        "properties": {
+          "allow_other": {
+            "type": "boolean"
+          },
+          "ask": {
+            "$ref": "#/components/schemas/AskType"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The options for `choice` and `multi_choice`; the labels of the yes and no buttons for\n`confirm`."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "HeaderInput": {
         "type": "object",
         "description": "A header to send. Without a `value`, an existing header of that name keeps its value.",
@@ -7430,7 +7501,8 @@
           "confirm",
           "input",
           "editor",
-          "takeover"
+          "takeover",
+          "form"
         ]
       },
       "InputRequest": {
@@ -7443,7 +7515,9 @@
           "options",
           "fields",
           "owners_only",
-          "allow_other"
+          "allow_other",
+          "questions",
+          "asked_at"
         ],
         "properties": {
           "allow_other": {
@@ -7460,6 +7534,11 @@
                 "type": "null"
               }
             ]
+          },
+          "asked_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was asked, in epoch milliseconds."
           },
           "expires_at": {
             "type": [
@@ -7509,6 +7588,13 @@
               "string",
               "null"
             ]
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FormQuestion"
+            },
+            "description": "The questions of a `form`, in order. Empty for other kinds."
           },
           "sign_in_connector_id": {
             "type": [

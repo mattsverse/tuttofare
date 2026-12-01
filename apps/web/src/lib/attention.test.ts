@@ -11,6 +11,8 @@ const question = (patch: Partial<InputRequest> = {}): InputRequest => ({
   fields: [],
   owners_only: false,
   allow_other: false,
+  questions: [],
+  asked_at: 1,
   ...patch,
 })
 

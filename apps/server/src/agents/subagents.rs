@@ -501,6 +501,8 @@ pub async fn list(agents: &Supervisor, parent: &AgentRecord) -> ApiResult<Value>
                     "computer": subtask.map(|subtask| subtask.computer),
                     "running": child.desired_state == DesiredState::Running,
                     "busy": status.busy,
+                    // Its questions go to the person directly (ask_user), not through you.
+                    "waiting_for_person": !status.pending_input.is_empty(),
                     "error": status.last_error.filter(|_| status.state == RunState::Backoff),
                     "report": subtask.and_then(|subtask| subtask.result.as_deref()),
                     "finished_at": subtask.and_then(|subtask| subtask.finished_at),
@@ -867,12 +869,13 @@ pub fn instructions(parent: &AgentRecord, task: &str, computer: SubagentComputer
     format!(
         "## You are a sub-agent\n\n\
          The agent \"{parent}\" started you for one task: {task}\n\n\
-         - Work on your own. Nobody answers questions live; the person cannot be asked directly.\n\
+         - Work on your own. When only the person can decide, ask them with ask_user (it waits \
+           for their answer); ask \"{parent}\" with message_parent instead when it can answer.\n\
          - When you are done, end with a final message that is your report: what you did, what you \
            found, and anything left open. It is sent to \"{parent}\" automatically, so do not \
            announce it with message_parent.\n\
-         - If you cannot continue without a decision, call message_parent with the question and end \
-           your turn; the answer arrives as a new message.\n\
+         - To ask \"{parent}\", call message_parent with the question and end your turn; the \
+           answer arrives as a new message.\n\
          {place}",
         parent = parent.name,
     )

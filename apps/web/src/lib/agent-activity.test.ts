@@ -22,6 +22,6 @@ test('agentActivity', () => {
   expect(agentActivity(status({ settled_at: 20 }), 20)).toBe('idle')
   expect(agentActivity(status({ settled_at: 20 }), undefined)).toBe('idle')
   // A question outranks everything else.
-  const question = { id: 'q', kind: 'confirm' as const, title: 'Sure?', options: [], fields: [], owners_only: false, allow_other: false }
+  const question = { id: 'q', kind: 'confirm' as const, title: 'Sure?', options: [], fields: [], owners_only: false, allow_other: false, questions: [], asked_at: 1 }
   expect(agentActivity(status({ busy: true, settled_at: 20, pending_input: [question] }), 10)).toBe('needs-input')
 })

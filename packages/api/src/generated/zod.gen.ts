@@ -15,21 +15,6 @@ export const zAgentSkills = z.object({
     skill_ids: z.array(z.string())
 });
 
-/**
- * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
- * `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
- * note for the agent, may be empty) once done, which also hands back control, or neither to
- * decline.
- */
-export const zAnswerInputRequest = z.object({
-    confirmed: z.nullish(z.boolean()),
-    fields: z.optional(z.record(z.string(), z.string())),
-    note: z.nullish(z.string()),
-    run_id: z.nullish(z.string()),
-    selected: z.nullish(z.array(z.string())),
-    value: z.nullish(z.string())
-});
-
 export const zApprovalAction = z.enum([
     'create',
     'update',
@@ -314,6 +299,45 @@ export const zFinishPasskeyRegistration = z.object({
 });
 
 /**
+ * The answer to one question of a `form`, as to a typed question on its own: one of `value`,
+ * `confirmed` or `selected`, and a `note` where the question has `allow_other`.
+ */
+export const zFormAnswer = z.object({
+    confirmed: z.nullish(z.boolean()),
+    note: z.nullish(z.string()),
+    selected: z.nullish(z.array(z.string())),
+    value: z.nullish(z.string())
+});
+
+/**
+ * An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
+ * `confirmed` for `confirm`, `answers` for a `form`, or none of them to dismiss the question. A `takeover` takes a `value` (a
+ * note for the agent, may be empty) once done, which also hands back control, or neither to
+ * decline.
+ */
+export const zAnswerInputRequest = z.object({
+    answers: z.nullish(z.array(zFormAnswer)),
+    confirmed: z.nullish(z.boolean()),
+    fields: z.optional(z.record(z.string(), z.string())),
+    note: z.nullish(z.string()),
+    run_id: z.nullish(z.string()),
+    selected: z.nullish(z.array(z.string())),
+    value: z.nullish(z.string())
+});
+
+/**
+ * One question of a form (`InputKind::Form`). It is answered like a typed question on its own:
+ * picks as `selected` (one for `choice`), yes or no as `confirmed`, words as `value`, and with
+ * `allow_other` a `note` with a pick, or a `value` instead.
+ */
+export const zFormQuestion = z.object({
+    allow_other: z.boolean(),
+    ask: zAskType,
+    options: z.array(z.string()),
+    title: z.string()
+});
+
+/**
  * A header to send. Without a `value`, an existing header of that name keeps its value.
  */
 export const zHeaderInput = z.object({
@@ -412,7 +436,8 @@ export const zInputKind = z.enum([
     'confirm',
     'input',
     'editor',
-    'takeover'
+    'takeover',
+    'form'
 ]);
 
 /**
@@ -421,6 +446,7 @@ export const zInputKind = z.enum([
 export const zInputRequest = z.object({
     allow_other: z.boolean(),
     ask: z.nullish(zAskType),
+    asked_at: z.int(),
     expires_at: z.nullish(z.int()),
     fields: z.array(zInputField),
     id: z.string(),
@@ -430,6 +456,7 @@ export const zInputRequest = z.object({
     owners_only: z.boolean(),
     placeholder: z.nullish(z.string()),
     prefill: z.nullish(z.string()),
+    questions: z.array(zFormQuestion),
     sign_in_connector_id: z.nullish(z.string()),
     title: z.string()
 });

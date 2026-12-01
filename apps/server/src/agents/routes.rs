@@ -130,7 +130,7 @@ pub(super) enum MessageDisposition {
 }
 
 /// An answer to one of `status.pending_input`. Send `value` for `select`, `input` and `editor`,
-/// `confirmed` for `confirm`, or neither to dismiss the question. A `takeover` takes a `value` (a
+/// `confirmed` for `confirm`, `answers` for a `form`, or none of them to dismiss the question. A `takeover` takes a `value` (a
 /// note for the agent, may be empty) once done, which also hands back control, or neither to
 /// decline.
 #[derive(Deserialize, ToSchema)]
@@ -145,8 +145,41 @@ pub(super) struct AnswerInputRequest {
     /// The question's `fields` filled in, by name. They go with its first option.
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, String>,
+    /// For a `form`: one answer per question, in order.
+    pub answers: Option<Vec<FormAnswer>>,
     /// The AG-UI run id the client resumes as; the agent's continued work streams under it.
     pub run_id: Option<String>,
+}
+
+/// The answer to one question of a `form`, as to a typed question on its own: one of `value`,
+/// `confirmed` or `selected`, and a `note` where the question has `allow_other`.
+#[derive(Deserialize, ToSchema)]
+pub(super) struct FormAnswer {
+    pub value: Option<String>,
+    pub confirmed: Option<bool>,
+    pub selected: Option<Vec<String>>,
+    pub note: Option<String>,
+}
+
+fn invalid_answer() -> ApiError {
+    ApiError::BadRequest(
+        "invalid_answer",
+        "Send one of a value, a confirmation, a selection or answers.".into(),
+    )
+}
+
+/// One answer: exactly one of `value`, `confirmed` and `selected`.
+fn one_answer(
+    value: Option<String>,
+    confirmed: Option<bool>,
+    selected: Option<Vec<String>>,
+) -> Option<InputAnswer> {
+    match (value, confirmed, selected) {
+        (Some(value), None, None) => Some(InputAnswer::Value(value)),
+        (None, Some(confirmed), None) => Some(InputAnswer::Confirmed(confirmed)),
+        (None, None, Some(selected)) => Some(InputAnswer::Selected(selected)),
+        _ => None,
+    }
 }
 
 /// One agent's status, on the stream of every agent.
@@ -683,17 +716,22 @@ async fn answer_input(
     Json(body): Json<AnswerInputRequest>,
 ) -> ApiResult<StatusCode> {
     let agent = super::get_for(&state.db, &current, &id).await?;
-    let answer = match (body.value, body.confirmed, body.selected) {
-        (Some(value), None, None) => InputAnswer::Value(value),
-        (None, Some(confirmed), None) => InputAnswer::Confirmed(confirmed),
-        (None, None, Some(selected)) => InputAnswer::Selected(selected),
-        (None, None, None) if body.note.is_none() => InputAnswer::Cancelled,
-        _ => {
-            return Err(ApiError::BadRequest(
-                "invalid_answer",
-                "Send one of a value, a confirmation or a selection.".into(),
-            ));
+    let answer = match (body.value, body.confirmed, body.selected, body.answers) {
+        (None, None, None, None) if body.note.is_none() => InputAnswer::Cancelled,
+        (None, None, None, Some(answers)) => InputAnswer::Form(
+            answers
+                .into_iter()
+                .map(|answer| {
+                    one_answer(answer.value, answer.confirmed, answer.selected)
+                        .map(|one| (one, answer.note))
+                })
+                .collect::<Option<_>>()
+                .ok_or_else(invalid_answer)?,
+        ),
+        (value, confirmed, selected, None) => {
+            one_answer(value, confirmed, selected).ok_or_else(invalid_answer)?
         }
+        _ => return Err(invalid_answer()),
     };
     // Anyone may dismiss it; only owners may answer it.
     if answer != InputAnswer::Cancelled && state.agents.owners_only(&id, &request_id) {

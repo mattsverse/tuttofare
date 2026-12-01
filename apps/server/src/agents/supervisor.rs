@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
 use super::agui::Chat;
-use super::ask::{self, AskType};
+use super::ask::{self, AskType, FormQuestion};
 use super::subagents;
 use super::tools::{self, ToolCall};
 use crate::auth::User;
@@ -130,6 +130,9 @@ pub enum InputKind {
     /// (`request_takeover`). Answer with a `value` (a note for the agent, may be empty) when done,
     /// which also hands back control, or dismiss it to decline.
     Takeover,
+    /// Several typed `ask_user` questions in one form (`questions`). Answer them all at once with
+    /// `answers`, one per question in order, or dismiss the form.
+    Form,
 }
 
 /// A question pi asked through an extension dialog, waiting for a person.
@@ -156,6 +159,10 @@ pub struct InputRequest {
     /// Set for a typed `ask_user` question, whose answer Tuttofare checks and hands the agent as
     /// JSON. Picks go as `selected` (one for `choice`), the person's own words as `value`.
     pub ask: Option<AskType>,
+    /// The questions of a `form`, in order. Empty for other kinds.
+    pub questions: Vec<FormQuestion>,
+    /// When it was asked, in epoch milliseconds.
+    pub asked_at: i64,
 }
 
 /// A value a person fills in with their answer, such as an API key for a connector an agent
@@ -200,9 +207,9 @@ pub struct Answer {
 pub const SIGNED_IN: &str = "Signed in";
 
 impl InputRequest {
-    /// A question with `id` and nothing else set yet.
+    /// A question with `id`, asked now, and nothing else set yet.
     #[must_use]
-    pub const fn new(id: String) -> Self {
+    pub fn new(id: String) -> Self {
         Self {
             id,
             kind: InputKind::Input,
@@ -217,6 +224,8 @@ impl InputRequest {
             sign_in_connector_id: None,
             allow_other: false,
             ask: None,
+            questions: Vec::new(),
+            asked_at: now_millis(),
         }
     }
 
@@ -271,6 +280,8 @@ pub enum InputAnswer {
     Confirmed(bool),
     /// The options picked for a typed `ask_user` question.
     Selected(Vec<String>),
+    /// One answer per question of a form, each with its note.
+    Form(Vec<(Self, Option<String>)>),
     Cancelled,
 }
 
@@ -581,6 +592,17 @@ impl Supervisor {
             {
                 ("cancelled", Value::Bool(true))
             }
+            (_, InputAnswer::Form(answers))
+                if request.kind == InputKind::Form && note.is_none() =>
+            {
+                (
+                    "value",
+                    Value::String(ask::form_reply(&request.questions, answers)?),
+                )
+            }
+            (_, InputAnswer::Form(_)) | (None, _) if request.kind == InputKind::Form => {
+                return Err(AnswerError::Mismatch);
+            }
             (Some(kind), answer) => (
                 "value",
                 Value::String(ask::reply(&request, kind, answer, note)?),
@@ -736,7 +758,7 @@ impl Supervisor {
     ) -> Result<(), AnswerError> {
         let controls = self.inner.computers.controls();
         let answered = match answer {
-            InputAnswer::Confirmed(_) | InputAnswer::Selected(_) => {
+            InputAnswer::Confirmed(_) | InputAnswer::Selected(_) | InputAnswer::Form(_) => {
                 return Err(AnswerError::Mismatch);
             }
             InputAnswer::Cancelled => controls.resolve(
@@ -1306,7 +1328,10 @@ fn answer_own(
     let choice = match answer {
         InputAnswer::Value(value) if options.contains(&value) => Some(value),
         InputAnswer::Cancelled => None,
-        InputAnswer::Value(_) | InputAnswer::Confirmed(_) | InputAnswer::Selected(_) => {
+        InputAnswer::Value(_)
+        | InputAnswer::Confirmed(_)
+        | InputAnswer::Selected(_)
+        | InputAnswer::Form(_) => {
             return Err(AnswerError::Mismatch);
         }
     };
@@ -1690,9 +1715,9 @@ impl Inner {
     }
 
     /// Writes the pi extensions Tuttofare owns. Each is written only for the agents that get its
-    /// tools: `ask_user` (behind `pending_input`) and the self-management tools for agents a
-    /// person made, the sub-agent tools for agents that may have sub-agents, `message_parent` for
-    /// sub-agents (who ask their parent rather than the person), the computer tools for trees
+    /// tools: `ask_user` (behind `pending_input`) for every agent, the self-management tools for
+    /// agents a person made, the sub-agent tools for agents that may have sub-agents,
+    /// `message_parent` for sub-agents, the computer tools for trees
     /// with a computer, and `propose_skill` for agents a person can teach on their screen.
     async fn write_extensions(
         &self,
@@ -1721,7 +1746,7 @@ impl Inner {
         let teachable =
             top_level && has_screen_tools && sees_images(&self.runtime, &agent.model).await;
         let owned = [
-            ("tuttofare-ask-user.ts", ASK_USER_EXTENSION, top_level),
+            ("tuttofare-ask-user.ts", ASK_USER_EXTENSION, true),
             ("tuttofare-tools.ts", tools::EXTENSION, top_level),
             (
                 "tuttofare-subagents.ts",

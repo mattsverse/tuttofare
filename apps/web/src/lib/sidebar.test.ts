@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { Agent, AgentStatus, InputRequest, Subtask } from '@tuttofare/api'
 import { liveSubagents, sidebarState } from './sidebar'
 
-const question: InputRequest = { id: 'q', kind: 'confirm', title: 'Sure?', options: [], fields: [], owners_only: false, allow_other: false }
+const question: InputRequest = { id: 'q', kind: 'confirm', title: 'Sure?', options: [], fields: [], owners_only: false, allow_other: false, questions: [], asked_at: 1 }
 
 const agent = (status: Partial<AgentStatus> = {}, subtask?: Partial<Subtask>): Agent => ({
   id: 'a',
