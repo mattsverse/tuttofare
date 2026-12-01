@@ -21,7 +21,8 @@ use utoipa::ToSchema;
 
 use super::agui::Chat;
 use super::ask::{self, AskType, FormQuestion};
-use super::stream::{self, Append, Gone, Log, Offset, Read, Writer};
+use super::statuses::StatusLog;
+use super::stream::{self, Append, Log, Offset, Read, Writer};
 use super::subagents;
 use super::tools::{self, ToolCall};
 use crate::auth::User;
@@ -352,6 +353,8 @@ struct Inner {
     /// Saves conversation streams.
     writer: Writer,
     changes: broadcast::Sender<StatusChange>,
+    /// Every agent's latest status, for readers of a space's agents.
+    statuses: Arc<StatusLog>,
     settled: broadcast::Sender<Settled>,
     /// Held while an agent's skill files or `mcp.json` are rewritten, so two writes never
     /// interleave.
@@ -361,6 +364,7 @@ struct Inner {
 struct Handle {
     id: String,
     changes: broadcast::Sender<StatusChange>,
+    statuses: Arc<StatusLog>,
     events: broadcast::Sender<AgentEvent>,
     status: Mutex<AgentStatus>,
     /// Turns pi events into AG-UI events. Its lock is held while they are appended to `stream`,
@@ -403,6 +407,10 @@ impl Handle {
             let mut status = lock(&self.status);
             let before = status.clone();
             change(&mut status);
+            // Under the status lock, so the log ends with the latest status.
+            if *status != before {
+                self.statuses.status(&self.id, &status);
+            }
             // Questions no longer pending (the process stopped, say) get no answer: their askers
             // see the sender dropped. Under the status lock, so it never drops a newer question.
             lock(&self.questions)
@@ -574,6 +582,7 @@ impl Supervisor {
                 loaded: Mutex::default(),
                 writer,
                 changes: broadcast::channel(EVENT_BUFFER).0,
+                statuses: Arc::new(StatusLog::new(now_millis())),
                 settled: broadcast::channel(EVENT_BUFFER).0,
                 files: tokio::sync::Mutex::default(),
             }),
@@ -587,6 +596,22 @@ impl Supervisor {
     #[must_use]
     pub fn watch_settled(&self) -> broadcast::Receiver<Settled> {
         self.inner.settled.subscribe()
+    }
+
+    /// Every agent's latest status, as a stream.
+    #[must_use]
+    pub fn statuses(&self) -> &StatusLog {
+        &self.inner.statuses
+    }
+
+    /// Tells readers of every agent's status about a new agent, which may not change status until
+    /// it starts.
+    pub fn announce(&self, id: &str) {
+        let handle = self.handle(id);
+        // Under the status lock, as changes are recorded: a start racing this does not record its
+        // status before this one, older, is.
+        let status = lock(&handle.status);
+        self.inner.statuses.status(id, &status);
     }
 
     /// Status changes of every agent from now on.
@@ -1155,14 +1180,18 @@ impl Supervisor {
         self.start(id).await;
     }
 
-    /// Stops the agent, ends its subscribers' streams and deletes its files.
+    /// Stops the deleted agent, ends its subscribers' streams, tells readers of the statuses of
+    /// its space (`space_id`, when known) it is gone and deletes its files.
     ///
     /// # Errors
     ///
     /// When its files cannot be deleted.
-    pub async fn forget(&self, id: &str) -> std::io::Result<()> {
+    pub async fn forget(&self, id: &str, space_id: Option<&str>) -> std::io::Result<()> {
         self.stop(id).await;
         lock(&self.inner.handles).remove(id);
+        if let Some(space_id) = space_id {
+            self.inner.statuses.removed(id, space_id);
+        }
         match tokio::fs::remove_dir_all(self.agent_dir(id)).await {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -1210,6 +1239,7 @@ impl Supervisor {
                         writer: self.inner.writer.clone(),
                         id: id.to_owned(),
                         changes: self.inner.changes.clone(),
+                        statuses: Arc::clone(&self.inner.statuses),
                         events: broadcast::channel(EVENT_BUFFER).0,
                         status: Mutex::new(AgentStatus {
                             control: self.inner.computers.controls().holder(id),
@@ -1962,23 +1992,23 @@ impl std::fmt::Debug for ChatStream {
     }
 }
 
-impl ChatStream {
+impl stream::Source for ChatStream {
     /// The events after `from`, up to the end of the stream.
-    ///
-    /// # Errors
-    ///
-    /// When `from` is past the end of the stream.
-    pub fn read(&self, from: Offset) -> Result<Read, Gone> {
-        lock(&self.handle.stream).read(from)
+    fn read(&self, from: Offset) -> impl Future<Output = Result<Read, ApiError>> + Send {
+        std::future::ready(lock(&self.handle.stream).read(from).map_err(stream::gone))
     }
 
     /// Waits until the stream has events past `after`, or until `deadline`. Whether it has.
-    pub async fn wait_past(&self, after: i64, deadline: tokio::time::Instant) -> bool {
+    async fn wait_past(&self, after: i64, deadline: tokio::time::Instant) -> bool {
         let mut head = self.handle.head.subscribe();
         matches!(
             tokio::time::timeout_at(deadline, head.wait_for(|head| *head > after)).await,
             Ok(Ok(_))
         )
+    }
+
+    fn offset(&self, seq: i64) -> String {
+        stream::offset(seq)
     }
 }
 

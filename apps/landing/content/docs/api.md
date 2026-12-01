@@ -62,6 +62,7 @@ curl -sN "https://agents.example.com/api/v1/agents/<agent-id>/events?offset=<off
 | `POST /api/v1/agents/{id}/start`, `/stop`, `/abort` | Control its process or current run. |
 | `POST /api/v1/agents/{id}/messages` | Send it a message. |
 | `GET /api/v1/agents/{id}/events` | Its conversation, streamed. |
+| `GET /api/v1/spaces/{space_id}/agents/events` | The status of the space's agents, streamed the same way. |
 | `POST /api/v1/agents/{id}/triggers` | Add a schedule, webhook or watch. |
 | `GET /api/v1/health` | Liveness and database check. |
 

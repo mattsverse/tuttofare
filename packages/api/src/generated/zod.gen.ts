@@ -935,12 +935,19 @@ export const zAgent = z.object({
 });
 
 /**
- * One agent's status, on the stream of every agent.
+ * An item of the stream of a space's agents.
  */
-export const zAgentStatusEvent = z.object({
-    agent_id: z.string(),
-    status: zAgentStatus
-});
+export const zAgentStatusItem = z.union([
+    z.object({
+        agent_id: z.string(),
+        status: zAgentStatus,
+        type: z.enum(['status'])
+    }),
+    z.object({
+        agent_id: z.string(),
+        type: z.enum(['removed'])
+    })
+]);
 
 /**
  * How the new session reaches the client.
@@ -1633,7 +1640,16 @@ export const zStreamAgentStatusesPath = z.object({
     space_id: z.string()
 });
 
-export const zStreamAgentStatusesResponse = zAgentStatusEvent;
+export const zStreamAgentStatusesQuery = z.object({
+    offset: z.optional(z.string()),
+    live: z.optional(z.string()),
+    cursor: z.optional(z.string())
+});
+
+export const zStreamAgentStatusesResponse = z.union([
+    z.array(zAgentStatusItem),
+    z.void()
+]);
 
 export const zListApprovalsPath = z.object({
     space_id: z.string()

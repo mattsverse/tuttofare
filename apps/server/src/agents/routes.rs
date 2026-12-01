@@ -1,25 +1,20 @@
-use std::collections::HashMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use futures_util::{Stream, StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::stream::{Live, Offset};
+use super::statuses::{AgentStatusItem, ParsedOffset, SpaceStatuses};
+use super::stream::{Gone, Live, Offset};
 use super::{
-    AgentFields, AgentRecord, AgentStatus, AnswerError, Avatar, DesiredState, InputAnswer,
-    StatusChange, Subtask, TaskState, subagents,
+    AgentFields, AgentRecord, AgentStatus, AnswerError, Avatar, DesiredState, InputAnswer, Subtask,
+    TaskState, subagents,
 };
 use crate::app::AppState;
 use crate::auth::CurrentUser;
@@ -184,13 +179,6 @@ fn one_answer(
     }
 }
 
-/// One agent's status, on the stream of every agent.
-#[derive(Serialize, ToSchema)]
-pub(super) struct AgentStatusEvent {
-    pub agent_id: String,
-    pub status: AgentStatus,
-}
-
 #[derive(Serialize, ToSchema)]
 pub(super) struct SendMessageResponse {
     pub disposition: MessageDisposition,
@@ -329,6 +317,7 @@ async fn create_agent(
         DesiredState::Stopped
     };
     let agent = super::create(&state.db, &space_id, fields, desired).await?;
+    state.agents.announce(&agent.id);
     if body.start {
         state.agents.start(&agent.id).await;
     }
@@ -456,7 +445,7 @@ async fn delete_agent(
     subagents::forget_outputs(&agent.id);
     state
         .agents
-        .forget(&agent.id)
+        .forget(&agent.id, Some(&agent.space_id))
         .await
         .map_err(ApiError::internal)?;
     Ok(StatusCode::NO_CONTENT)
@@ -630,6 +619,26 @@ async fn send_message(
     }))
 }
 
+fn invalid_offset() -> ApiError {
+    ApiError::BadRequest(
+        "invalid_offset",
+        "offset must be -1, now or a Stream-Next-Offset.".into(),
+    )
+}
+
+/// Reads a `live` query parameter.
+fn live(live: Option<&str>) -> ApiResult<Option<Live>> {
+    match live {
+        None => Ok(None),
+        Some("long-poll") => Ok(Some(Live::LongPoll)),
+        Some("sse") => Ok(Some(Live::Sse)),
+        Some(_) => Err(ApiError::BadRequest(
+            "invalid_live",
+            "live must be long-poll or sse.".into(),
+        )),
+    }
+}
+
 #[derive(Deserialize)]
 struct EventsQuery {
     offset: Option<String>,
@@ -675,23 +684,8 @@ async fn agent_events(
     Query(query): Query<EventsQuery>,
 ) -> ApiResult<Response> {
     super::get_for(&state.db, &current, &id).await?;
-    let from = Offset::parse(query.offset.as_deref()).ok_or_else(|| {
-        ApiError::BadRequest(
-            "invalid_offset",
-            "offset must be -1, now or a Stream-Next-Offset.".into(),
-        )
-    })?;
-    let live = match query.live.as_deref() {
-        None => None,
-        Some("long-poll") => Some(Live::LongPoll),
-        Some("sse") => Some(Live::Sse),
-        Some(_) => {
-            return Err(ApiError::BadRequest(
-                "invalid_live",
-                "live must be long-poll or sse.".into(),
-            ));
-        }
-    };
+    let from = Offset::parse(query.offset.as_deref()).ok_or_else(invalid_offset)?;
+    let live = live(query.live.as_deref())?;
     super::stream::respond(
         state.agents.chat_stream(&id),
         from,
@@ -699,13 +693,6 @@ async fn agent_events(
         query.cursor.as_deref(),
     )
     .await
-}
-
-fn json_event(name: &str, data: &impl Serialize) -> SseEvent {
-    SseEvent::default()
-        .event(name)
-        .json_data(data)
-        .unwrap_or_else(|_| SseEvent::default().comment("unserializable event"))
 }
 
 /// Answers a question the agent asked (`status.pending_input`). The agent continues at once.
@@ -797,83 +784,53 @@ async fn answer_input(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The status of every agent of the space, sub-agents included, as server-sent events:
-/// first one `status` event per agent, then one per change. Each carries an `AgentStatusEvent`. `lagged` means
-/// changes were dropped, so refetch the agent list.
+/// The status of every agent of the space, sub-agents included, as a
+/// [Durable Streams](https://durablestreams.com) JSON stream of `AgentStatusItem`s, read the same
+/// way as `streamAgentEvents`. Read from the start, it has the status of every agent; after an
+/// offset, the status now of each agent that changed since (not every change), and `removed` for
+/// each agent deleted since.
+///
+/// Statuses live in memory: offsets hold for as long as the server runs. One from an earlier run is
+/// gone (`410`): refetch the agents and read from the start.
 #[utoipa::path(
     get,
     path = "/api/v1/spaces/{space_id}/agents/events",
     tag = "agents",
     operation_id = "streamAgentStatuses",
-    params(("space_id" = String, Path)),
+    params(
+        ("space_id" = String, Path),
+        ("offset" = Option<String>, Query, description = "`-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`"),
+        ("live" = Option<String>, Query, description = "`long-poll` or `sse` to follow the agents; none to read what there is"),
+        ("cursor" = Option<String>, Query, description = "The `Stream-Cursor` of the last live read"),
+    ),
     responses(
-        (status = OK, content_type = "text/event-stream", body = AgentStatusEvent),
+        (status = OK, content_type = "application/json", body = Vec<AgentStatusItem>, description = "A `text/event-stream` with `live=sse`"),
+        (status = NO_CONTENT, description = "Long-poll: nothing new came"),
+        (status = BAD_REQUEST, body = Problem),
         (status = NOT_FOUND, body = Problem),
+        (status = GONE, body = Problem, description = "The offset is from an earlier run of the server: refetch the agents and read from the start"),
     )
 )]
 async fn agent_statuses(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(space_id): Path<String>,
-) -> ApiResult<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
+    Query(query): Query<EventsQuery>,
+) -> ApiResult<Response> {
     crate::spaces::require_member(&state.db, &current, &space_id).await?;
-    // Subscribe before listing, so a change in between is not missed.
-    let changes = state.agents.watch_all();
-    let ids = super::all_ids(&state.db, &space_id).await?;
-    let first: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            Ok(status_change_event(&StatusChange {
-                agent_id: id.clone(),
-                status: state.agents.status(id),
-            }))
-        })
-        .collect();
-    // Whether each agent seen so far is in the space. Agents created later are looked up once.
-    let owned: Arc<std::sync::Mutex<HashMap<String, bool>>> = Arc::new(std::sync::Mutex::new(
-        ids.into_iter().map(|id| (id, true)).collect(),
-    ));
-    let rest = BroadcastStream::new(changes).filter_map(move |item| {
-        let (state, owned, space_id) = (state.clone(), Arc::clone(&owned), space_id.clone());
-        async move {
-            let change = match item {
-                Ok(change) => change,
-                Err(BroadcastStreamRecvError::Lagged(_)) => {
-                    return Some(Ok(SseEvent::default().event("lagged").data("")));
-                }
-            };
-            let known = owned
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&change.agent_id)
-                .copied();
-            let mine = if let Some(mine) = known {
-                mine
-            } else {
-                let Ok(agent) = super::get(&state.db, &change.agent_id).await else {
-                    return None;
-                };
-                let mine = agent.is_some_and(|agent| agent.space_id == space_id);
-                owned
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(change.agent_id.clone(), mine);
-                mine
-            };
-            mine.then(|| Ok(status_change_event(&change)))
-        }
-    });
-    Ok(Sse::new(stream::iter(first).chain(rest)).keep_alive(KeepAlive::default()))
-}
-
-fn status_change_event(change: &StatusChange) -> SseEvent {
-    json_event(
-        "status",
-        &AgentStatusEvent {
-            agent_id: change.agent_id.clone(),
-            status: change.status.clone(),
-        },
+    let from = match state.agents.statuses().parse(query.offset.as_deref()) {
+        ParsedOffset::Offset(from) => from,
+        ParsedOffset::Gone => return Err(super::stream::gone(Gone)),
+        ParsedOffset::Invalid => return Err(invalid_offset()),
+    };
+    let live = live(query.live.as_deref())?;
+    super::stream::respond(
+        SpaceStatuses::new(state.agents.clone(), space_id),
+        from,
+        live,
+        query.cursor.as_deref(),
     )
+    .await
 }
 
 /// The agent's sub-agents, oldest first.

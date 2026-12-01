@@ -117,7 +117,10 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   `message_id` become the run's and pi's copy of the message, so a client sees its own ids; runs started
   by triggers get new ids. Each run ends with a fresh snapshot of pi's history. `GET
   /api/v1/spaces/{space_id}/agents/events` streams the status of every agent of the space (the web app's
-  sidebar).
+  sidebar) over the same protocol (`apps/server/src/agents/statuses.rs`, sharing `stream/http.rs` through its
+  `Source` trait). It lives in memory and keeps only each agent's latest item, a status or `removed`;
+  offsets start with the server's start time, so one from an earlier run is gone (`410`) and the reader
+  refetches the agents and reads from the start.
 - Questions: dialogs pi opens (`select`, `confirm`, `input`, `editor`) wait for a person. They end the
   AG-UI run with an `interrupt` outcome and show up in `status.pending_input` until answered with `POST /api/v1/agents/{id}/input/{request_id}`, the run
   settles, or pi's own `timeout` passes. Every agent gets an `ask_user` tool for this (a pi extension

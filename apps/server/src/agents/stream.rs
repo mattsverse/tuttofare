@@ -26,7 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::db::Db;
 
-pub use http::{Live, respond};
+pub use http::{Live, Source, gone, respond};
 
 /// Where a read starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -539,18 +539,148 @@ async fn forwards_questions_and_their_answers() {
     assert_eq!(problem["code"], "input_not_pending");
 }
 
+/// Long-polls the space's statuses from `offset` until an item matches `done`; the items and the
+/// offset to go on from.
+async fn poll_statuses(
+    app: &common::TestApp,
+    mut offset: String,
+    done: impl Fn(&Value) -> bool,
+) -> (Vec<Value>, String) {
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !seen.iter().any(&done) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "not seen in {seen:?}"
+        );
+        let path = app.s(&format!("/agents/events?offset={offset}&live=long-poll"));
+        let (status, headers, body) = get(app, &path).await;
+        assert!(status.is_success(), "{status} {body}");
+        headers["stream-next-offset"]
+            .to_str()
+            .unwrap()
+            .clone_into(&mut offset);
+        if status == StatusCode::OK {
+            seen.extend(serde_json::from_str::<Vec<Value>>(&body).unwrap());
+        }
+    }
+    (seen, offset)
+}
+
 #[tokio::test]
-async fn streams_every_agents_status() {
+async fn streams_every_agents_status_from_an_offset() {
     let app = test_app().await;
     let id = app.create_agent().await;
     app.wait_for(&id, is_state("running")).await;
+    let path = app.s("/agents/events");
 
+    // From the start: every agent of the space, as it is now.
+    let (status, headers, body) = get(&app, &path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/json");
+    assert_eq!(headers["cache-control"], "no-store");
+    let items: Vec<Value> = serde_json::from_str(&body).unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0]["type"], "status");
+    assert_eq!(items[0]["agent_id"], id.as_str());
+    assert_eq!(items[0]["status"]["state"], "running");
+    let offset = headers["stream-next-offset"].to_str().unwrap().to_owned();
+    assert_eq!(
+        offset.len(),
+        32,
+        "the server's run, then the position: {offset}"
+    );
+
+    // Another space's agent changes: its readers get it, this one does not.
+    sqlx::query(
+        "INSERT INTO spaces (id, name, created_at, updated_at) VALUES ('other', 'B', 0, 0)",
+    )
+    .execute(app.db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO agents (id, space_id, name, model, instructions, desired_state, created_at, updated_at) \
+         VALUES ('theirs', 'other', 'T', 'anthropic/claude-sonnet-5-5', '', 'stopped', 0, 0)",
+    )
+    .execute(app.db.pool())
+    .await
+    .unwrap();
+    app.agents.start("theirs").await;
+    // An agent created after the offset shows up, each agent once, as it is now.
+    let second = app.create_agent().await;
+    app.wait_for(&second, is_state("running")).await;
+    let (items, offset) = poll_statuses(&app, offset, |item| {
+        item["agent_id"] == second.as_str() && item["status"]["state"] == "running"
+    })
+    .await;
+    assert!(
+        items.iter().all(|item| item["agent_id"] != "theirs"),
+        "{items:?}"
+    );
+    let seconds = items
+        .iter()
+        .filter(|item| item["agent_id"] == second.as_str())
+        .count();
+    assert_eq!(seconds, 1, "compacted to its latest status: {items:?}");
+
+    // So does one created stopped, which has no status change of its own.
+    let (_, stopped) = app
+        .call(
+            "POST",
+            &app.s("/agents"),
+            Some(json!({"name": "Idle", "model": "anthropic/claude-sonnet-5-5", "start": false})),
+        )
+        .await;
+    let stopped = stopped["id"].as_str().unwrap().to_owned();
+    let (items, offset) =
+        poll_statuses(&app, offset, |item| item["agent_id"] == stopped.as_str()).await;
+    assert_eq!(items.last().unwrap()["status"]["state"], "stopped");
+
+    // A deleted agent is removed.
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{second}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (items, offset) = poll_statuses(&app, offset, |item| item["type"] == "removed").await;
+    assert_eq!(
+        items.last().unwrap(),
+        &json!({"type": "removed", "agent_id": second})
+    );
+    // Nothing more for this space, though the other space's agent goes on changing.
+    app.agents.stop("theirs").await;
+    let (status, headers, _) = get(&app, &format!("{path}?offset={offset}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, body) = get(&app, &format!("{path}?offset={offset}")).await;
+    assert_eq!(body, "[]");
+    assert!(headers["stream-next-offset"].to_str().unwrap() >= offset.as_str());
+
+    // Offsets from another run of the server are gone; ones that are not offsets are refused.
+    let earlier_run = format!("{:016}{:016}", 1, 1);
+    let (status, _, body) = get(&app, &format!("{path}?offset={earlier_run}")).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert!(body.contains("offset_gone"), "{body}");
+    let past_the_end = format!("{}{:016}", &offset[..16], 1_000_000);
+    let (status, _, _) = get(&app, &format!("{path}?offset={past_the_end}")).await;
+    assert_eq!(status, StatusCode::GONE);
+    for query in ["offset=abc", &format!("offset={:020}", 1), "live=websocket"] {
+        let (status, _, _) = get(&app, &format!("{path}?{query}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    }
+    let (status, _, _) = get(&app, "/api/v1/spaces/other/agents/events").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn streams_statuses_as_server_sent_events() {
+    let app = test_app().await;
+    let id = app.create_agent().await;
+    app.wait_for(&id, is_state("running")).await;
     let response = app
         .router
         .clone()
         .oneshot(json_request(
             "GET",
-            &app.s("/agents/events"),
+            &app.s("/agents/events?live=sse"),
             None,
             &app.cookie,
         ))
@@ -572,8 +702,9 @@ async fn streams_every_agents_status() {
     })
     .await
     .unwrap_or_else(|_| panic!("no status for the new agent in {text}"));
-    assert!(text.starts_with("event: status\n"), "{text}");
+    assert!(text.starts_with("event: data\n"), "{text}");
     assert!(text.contains(&format!(r#""agent_id":"{id}""#)), "{text}");
+    assert!(text.contains("event: control\n"), "{text}");
 }
 
 #[tokio::test]

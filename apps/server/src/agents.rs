@@ -3,6 +3,7 @@
 pub mod agui;
 mod ask;
 mod routes;
+pub mod statuses;
 pub mod stream;
 pub mod subagents;
 mod supervisor;

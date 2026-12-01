@@ -6,9 +6,11 @@ import {
   listSkillsQueryKey,
   listTriggersQueryKey,
 } from '@tuttofare/api'
+import { matchQuery, type Query } from '@tanstack/react-query'
 import { useEffect, useSyncExternalStore } from 'react'
-import { zAgentStatusEvent } from '@tuttofare/api/zod'
+import { zAgentStatusItem } from '@tuttofare/api/zod'
 import * as z from 'zod/mini'
+import { follow, type FollowOptions } from './agent-connection'
 import { queryClient } from './query'
 
 /** What the sidebar shows next to an agent. `idle` shows nothing. */
@@ -63,6 +65,8 @@ export function useSeen(): Record<string, number> {
 
 /** Every cached `listSubagents` query, whatever its parent: query keys match partially. */
 const subagentLists = { queryKey: [{ _id: 'listSubagents' }] }
+/** Every cached `getAgent` query, whatever its agent. */
+const agentPages = { queryKey: [{ _id: 'getAgent' }] }
 /** Every cached `getAgentSkills` query, whatever its agent. */
 export const agentSkillLists = { queryKey: [{ _id: 'getAgentSkills' }] }
 
@@ -98,19 +102,102 @@ function applyStatus(spaceId: string, agentId: string, status: AgentStatus) {
   }
 }
 
+/** Drops a deleted agent from every list it is in; a page showing it finds it gone. */
+function removeAgent(spaceId: string, agentId: string) {
+  const update = (agents: Agent[] | undefined) => agents?.filter((agent) => agent.id !== agentId)
+  queryClient.setQueryData<Agent[]>(listAgentsQueryKey({ path: { space_id: spaceId } }), update)
+  queryClient.setQueriesData<Agent[]>(subagentLists, update)
+  void queryClient.invalidateQueries({ queryKey: getAgentQueryKey({ path: { id: agentId } }) })
+}
+
+/**
+ * Refetches what a read from the start of the stream cannot correct: it has the status of every
+ * agent there is, but says nothing of agents deleted while nobody followed (a removal the client
+ * missed, or that a server restart forgot).
+ */
+function refetchAgents(spaceId: string) {
+  for (const filter of [{ queryKey: listAgentsQueryKey({ path: { space_id: spaceId } }) }, subagentLists, agentPages]) {
+    // Those not shown load when they are next; marking them stale would not last, as the stream's
+    // statuses written into them mark them fresh again.
+    queryClient.removeQueries({ ...filter, type: 'inactive' })
+    // A refetch would join a first load already out, which may have read the server before now:
+    // stop those, so the loads that follow start after.
+    const firstLoads = { ...filter, predicate: (query: Query) => query.state.data === undefined }
+    void queryClient.cancelQueries(firstLoads).then(() => queryClient.invalidateQueries(filter))
+  }
+}
+
+type Latest = Map<string, AgentStatus | 'removed'>
+
+/** Every cached `listAgents` query, whatever its space. */
+const agentLists = { queryKey: [{ _id: 'listAgents' }] }
+
+/**
+ * Lays the latest stream items over what a load of an agent list or page brought. The load may
+ * have read the server before an item the stream has delivered since: without this, it would
+ * bring back a deleted agent or an older status, and the stream, already past them, would never
+ * say otherwise. (A load that read a newer status than the stream has delivered is corrected when
+ * the stream delivers it, which it will: a status is in the stream before anyone can read it.)
+ */
+function keepLatest(latest: Latest) {
+  const statusOf = (agent: Agent) => {
+    const item = latest.get(agent.id)
+    return item && item !== 'removed' ? { ...agent, status: item } : agent
+  }
+  return queryClient.getQueryCache().subscribe((event) => {
+    // Loads only: writes from here (and the stream's) are manual.
+    if (event.type !== 'updated' || event.action.type !== 'success' || event.action.manual) return
+    if (matchQuery(agentLists, event.query) || matchQuery(subagentLists, event.query)) {
+      queryClient.setQueryData<Agent[]>(event.query.queryKey, (agents) =>
+        agents?.filter((agent) => latest.get(agent.id) !== 'removed').map(statusOf),
+      )
+    } else if (matchQuery(agentPages, event.query)) {
+      const id = queryClient.getQueryData<Agent>(event.query.queryKey)?.id
+      // A page of an agent since deleted loads again, to find it gone.
+      if (id !== undefined && latest.get(id) === 'removed') {
+        void queryClient.invalidateQueries({ queryKey: event.query.queryKey, exact: true })
+      } else {
+        queryClient.setQueryData<Agent>(event.query.queryKey, (agent) => agent && statusOf(agent))
+      }
+    }
+  })
+}
+
+/**
+ * Follows the statuses of every agent of the space into the query cache until `signal` aborts.
+ * Each read from the start (the first, and after the server no longer has the offset reached
+ * because it restarted) has every agent's status, and refetches the agents.
+ */
+export function followAgentStatuses(
+  spaceId: string,
+  signal: AbortSignal,
+  { origin = window.location.origin, ...options }: Pick<FollowOptions, 'fetch' | 'live'> & { origin?: string } = {},
+) {
+  const url = new URL(`/api/v1/spaces/${encodeURIComponent(spaceId)}/agents/events`, origin)
+  const latest: Latest = new Map()
+  const onItems = (items: readonly unknown[]) => {
+    for (const raw of items) {
+      const item = zAgentStatusItem.safeParse(raw)
+      if (!item.success) continue
+      if (item.data.type === 'status') {
+        latest.set(item.data.agent_id, item.data.status)
+        applyStatus(spaceId, item.data.agent_id, item.data.status)
+      } else {
+        latest.set(item.data.agent_id, 'removed')
+        removeAgent(spaceId, item.data.agent_id)
+      }
+    }
+  }
+  const stopKeeping = keepLatest(latest)
+  refetchAgents(spaceId)
+  return follow(url.href, signal, onItems, { ...options, onRestart: () => refetchAgents(spaceId) }).finally(stopKeeping)
+}
+
 /** Keeps the status of every agent of the space current in the query cache, from the server's stream. */
 export function useAgentStatusStream(spaceId: string) {
   useEffect(() => {
-    const source = new EventSource(`/api/v1/spaces/${encodeURIComponent(spaceId)}/agents/events`)
-    source.addEventListener('status', (message) => {
-      const event = zAgentStatusEvent.safeParse(JSON.parse(message.data))
-      if (event.success) applyStatus(spaceId, event.data.agent_id, event.data.status)
-    })
-    const agentsKey = listAgentsQueryKey({ path: { space_id: spaceId } })
-    const refetch = () => void queryClient.invalidateQueries({ queryKey: agentsKey })
-    source.addEventListener('lagged', refetch)
-    // EventSource reconnects by itself; changes made meanwhile come with the first events.
-    source.addEventListener('open', refetch)
-    return () => source.close()
+    const reading = new AbortController()
+    void followAgentStatuses(spaceId, reading.signal)
+    return () => reading.abort()
   }, [spaceId])
 }
