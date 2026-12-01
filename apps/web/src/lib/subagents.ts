@@ -1,3 +1,4 @@
+import type { Agent } from '@tuttofare/api'
 import * as z from 'zod/mini'
 import { toolResultTexts } from '@/lib/chat'
 
@@ -75,4 +76,16 @@ export function spawnedId(output: unknown): string | null {
     if (id) return id
   }
   return null
+}
+
+export type SubagentPhase = 'working' | 'starting' | 'done' | 'failed' | 'stopped'
+
+/** What a sub-agent is doing, from its task state and its process. */
+export function subagentPhase(agent: Agent): SubagentPhase {
+  const { status, subtask } = agent
+  if (status.state === 'running' && status.busy) return 'working'
+  if (subtask?.state === 'failed' || status.state === 'backoff') return 'failed'
+  if (subtask?.state === 'working') return status.state === 'stopped' ? 'stopped' : 'starting'
+  if (subtask?.state === 'cancelled') return 'stopped'
+  return 'done'
 }

@@ -25,21 +25,9 @@ import { Markdown } from '@/components/Markdown'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Spinner } from '@/components/ui/spinner'
-import type { SubagentNote } from '@/lib/subagents'
+import { type SubagentNote, type SubagentPhase as Phase, subagentPhase as phaseOf } from '@/lib/subagents'
 import { cn } from '@/lib/utils'
 import { SpaceLink } from '@/components/SpaceLink'
-
-type Phase = 'working' | 'starting' | 'done' | 'failed' | 'stopped'
-
-/** What a sub-agent is doing, from its task state and its process. */
-function phaseOf(agent: Agent): Phase {
-  const { status, subtask } = agent
-  if (status.state === 'running' && status.busy) return 'working'
-  if (subtask?.state === 'failed' || status.state === 'backoff') return 'failed'
-  if (subtask?.state === 'working') return status.state === 'stopped' ? 'stopped' : 'starting'
-  if (subtask?.state === 'cancelled') return 'stopped'
-  return 'done'
-}
 
 const phaseLabels: Record<Phase, string> = {
   working: 'Working',

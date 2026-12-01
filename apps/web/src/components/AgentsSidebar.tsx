@@ -1,34 +1,41 @@
-import { type Agent, listAgentsOptions, listSpacesOptions, type Space, type User } from '@tuttofare/api'
-import { useQuery } from '@tanstack/react-query'
+import { type Agent, listAgentsOptions, listSpacesOptions, listSubagentsOptions, type Space, type User } from '@tuttofare/api'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import {
+  ChevronRightIcon,
   ChevronsUpDownIcon,
   CheckIcon,
   CircleAlertIcon,
+  CircleSlashIcon,
   LogOutIcon,
   MessageCircleQuestionIcon,
   PlusIcon,
   ServerIcon,
   SettingsIcon,
+  TriangleAlertIcon,
   UserIcon,
   UsersIcon,
 } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useMatch, useNavigate } from 'react-router'
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupAction,
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuSkeleton,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarRail,
 } from '@/components/ui/sidebar'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { AgentAvatar } from '@/components/AgentAvatar'
 import { UserAvatar } from '@/components/UserAvatar'
 import {
@@ -40,18 +47,17 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Spinner } from '@/components/ui/spinner'
 import { type Activity, agentActivity, markSeen, useSeen } from '@/lib/agent-activity'
+import { liveSubagents, type SidebarState, sidebarState, sidebarStates, subagentAsks } from '@/lib/sidebar'
 import { useCurrentUser } from '@/lib/session'
+import { type SubagentPhase, subagentPhase } from '@/lib/subagents'
 import { useSpace, useSpaceLink, useSpacePath } from '@/lib/space'
 import { useSignOut } from '@/routes/ProfilePage'
 import { cn } from '@/lib/utils'
 
-
 export function AgentsSidebar() {
   const agents = useQuery(listAgentsOptions(useSpacePath()))
   const seen = useSeen()
-  const open = useMatch('/s/:spaceId/agents/:id')?.params.id
   const user = useCurrentUser()
-  const link = useSpaceLink()
 
   // An agent this browser has never shown starts out seen, so only later work counts as new.
   useEffect(() => {
@@ -67,38 +73,30 @@ export function AgentsSidebar() {
           <SidebarMenuItem>
             <SpaceMenu />
           </SidebarMenuItem>
+          <SidebarMenuItem>
+            <NewAgentButton />
+          </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
-      <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>Agents</SidebarGroupLabel>
-          <SidebarGroupAction render={<Link to={link('?new')} />} title="New agent">
-            <PlusIcon />
-            <span className="sr-only">New agent</span>
-          </SidebarGroupAction>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {agents.isPending &&
-                Array.from({ length: 3 }, (_, index) => (
-                  <SidebarMenuItem key={index}>
-                    <SidebarMenuSkeleton />
-                  </SidebarMenuItem>
-                ))}
-              {agents.data?.length === 0 && (
-                <p className="px-2 py-1 text-xs text-muted-foreground">No agents yet.</p>
-              )}
-              {agents.data?.map((agent) => (
-                <AgentItem
-                  key={agent.id}
-                  agent={agent}
-                  active={agent.id === open}
-                  // The open agent's work is being watched as it happens.
-                  activity={agentActivity(agent.status, agent.id === open ? Infinity : seen[agent.id])}
-                />
-              ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+      <SidebarContent className="gap-0">
+        {agents.data && agents.data.length > 0 ? (
+          <AgentSections agents={agents.data} seen={seen} />
+        ) : (
+          <SidebarGroup>
+            <SidebarGroupLabel>Agents</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {agents.isPending &&
+                  Array.from({ length: 3 }, (_, index) => (
+                    <SidebarMenuItem key={index}>
+                      <SidebarMenuSkeleton />
+                    </SidebarMenuItem>
+                  ))}
+                {agents.data && <p className="px-2 py-1 text-xs text-muted-foreground">No agents yet.</p>}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
@@ -108,6 +106,80 @@ export function AgentsSidebar() {
       <SidebarRail />
     </Sidebar>
   )
+}
+
+function NewAgentButton() {
+  const link = useSpaceLink()
+  return (
+    <SidebarMenuButton render={<Link to={link('?new')} />}>
+      <PlusIcon />
+      New agent
+    </SidebarMenuButton>
+  )
+}
+
+const sectionLabels: Record<SidebarState, string> = { needs: 'Needs you', working: 'Working', idle: 'Idle', stopped: 'Stopped' }
+
+/**
+ * The agents in sections by state: what needs you, what's working, what's idle, and what's stopped
+ * (folded until opened, or while it holds the open agent).
+ */
+function AgentSections({ agents, seen }: { agents: Agent[]; seen: Record<string, number> }) {
+  const open = useMatch('/s/:spaceId/agents/:id')?.params.id
+  // Each agent's sub-agents: the status stream keeps these lists current.
+  const lists = useQueries({ queries: agents.map((agent) => listSubagentsOptions({ path: { id: agent.id } })) })
+  const childrenOf = new Map(agents.map((agent, index) => [agent.id, lists[index]?.data ?? []]))
+  // The person's own choices; unset sections and agents follow the defaults below.
+  const [folded, setFolded] = useState<Partial<Record<SidebarState, boolean>>>({})
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [now] = useState(Date.now)
+
+  const rows = agents.map((agent) => {
+    const children = childrenOf.get(agent.id) ?? []
+    // The open agent's work is being watched as it happens.
+    const activity = agentActivity(agent.status, agent.id === open ? Infinity : seen[agent.id])
+    const showChildren = expanded[agent.id] ?? (liveSubagents(children, now) || children.some((child) => child.id === open))
+    return { agent, children, activity, state: sidebarState(agent, activity, children), showChildren }
+  })
+  const sections = sidebarStates
+    .map((state) => ({ state, rows: rows.filter((row) => row.state === state) }))
+    .filter((section) => section.rows.length > 0)
+
+  return sections.map(({ state, rows: sectionRows }) => {
+    const holdsOpen = sectionRows.some((row) => row.agent.id === open || row.children.some((child) => child.id === open))
+    const isOpen = folded[state] === undefined ? state !== 'stopped' || holdsOpen : !folded[state]
+    return (
+      <Collapsible key={state} open={isOpen} onOpenChange={(next) => setFolded((f) => ({ ...f, [state]: !next }))}>
+        <SidebarGroup className="py-1">
+          <SidebarGroupLabel
+            render={<CollapsibleTrigger />}
+            className={cn('w-full cursor-pointer gap-1 hover:text-sidebar-foreground', state === 'needs' && 'text-amber-600 dark:text-amber-400')}
+          >
+            <ChevronRightIcon className={cn('size-3.5! transition-transform duration-200 ease-out motion-reduce:transition-none', isOpen && 'rotate-90')} />
+            {sectionLabels[state]}
+            <span className="ml-auto font-normal tabular-nums opacity-70">{sectionRows.length}</span>
+          </SidebarGroupLabel>
+          <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] data-ending-style:h-0 data-starting-style:h-0 motion-reduce:transition-none">
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {sectionRows.map((row) => (
+                  <AgentItem
+                    key={row.agent.id}
+                    agent={row.agent}
+                    activity={row.activity}
+                    subagents={row.children}
+                    open={open}
+                    showSubagents={row.showChildren}
+                    onToggleSubagents={() => setExpanded((e) => ({ ...e, [row.agent.id]: !row.showChildren }))}
+                  />
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </CollapsibleContent>
+        </SidebarGroup>
+      </Collapsible>
+    )
+  })
 }
 
 /** The current space, switching to the person's other spaces and making new ones. */
@@ -200,17 +272,111 @@ function AccountMenu({ user }: { user: User }) {
   )
 }
 
-function AgentItem({ agent, active, activity }: { agent: Agent; active: boolean; activity: Activity }) {
+/**
+ * An agent, and its sub-agents folded beneath it. The chevron toggles them; folded, a count beside
+ * the name stands in for them, amber when one asks for you.
+ */
+function AgentItem({
+  agent,
+  activity,
+  subagents,
+  open,
+  showSubagents,
+  onToggleSubagents,
+}: {
+  agent: Agent
+  activity: Activity
+  subagents: Agent[]
+  /** The id of the agent on screen, if any. */
+  open: string | undefined
+  showSubagents: boolean
+  onToggleSubagents: () => void
+}) {
   const stopped = agent.status.state === 'stopped'
   const link = useSpaceLink()
+  const asking = subagents.some(subagentAsks)
   return (
     <SidebarMenuItem>
-      <SidebarMenuButton isActive={active} render={<Link to={link(`/agents/${agent.id}`)} />} title={agent.description || undefined}>
+      <SidebarMenuButton isActive={agent.id === open} render={<Link to={link(`/agents/${agent.id}`)} />} title={agent.description || undefined}>
         <AgentAvatar avatar={agent.avatar} className={cn('size-5', stopped && 'opacity-60 grayscale')} />
-        <span className={cn('flex-1 truncate', stopped && 'text-muted-foreground')}>{agent.name}</span>
-        <ActivityIndicator activity={activity} />
+        <span className={cn('min-w-0 flex-1 truncate', stopped && 'text-muted-foreground')}>{agent.name}</span>
+        {subagents.length > 0 && !showSubagents && (
+          <span className={cn('shrink-0 text-xs tabular-nums', asking ? 'font-medium text-amber-600 dark:text-amber-400' : 'text-muted-foreground')}>
+            +{subagents.length}
+          </span>
+        )}
+        <ActivityIndicator activity={activity} className="ml-0" />
       </SidebarMenuButton>
+      {subagents.length > 0 && (
+        <>
+          <SidebarMenuAction onClick={onToggleSubagents} aria-expanded={showSubagents} title={showSubagents ? 'Hide sub-agents' : 'Show sub-agents'}>
+            <ChevronRightIcon className={cn('transition-transform duration-200 ease-out motion-reduce:transition-none', showSubagents && 'rotate-90')} />
+            <span className="sr-only">
+              {showSubagents ? 'Hide' : 'Show'} {agent.name}’s sub-agents
+            </span>
+          </SidebarMenuAction>
+          <SubagentItems subagents={subagents} open={open} shown={showSubagents} />
+        </>
+      )}
     </SidebarMenuItem>
+  )
+}
+
+/** Each sub-agent's task with where it is. The list's height animates as it folds; folded, it's inert. */
+function SubagentItems({ subagents, open, shown }: { subagents: Agent[]; open: string | undefined; shown: boolean }) {
+  const link = useSpaceLink()
+  return (
+    <div
+      className={cn(
+        'grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+        shown ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+      )}
+      inert={!shown}
+    >
+      <div className="min-h-0 overflow-hidden">
+        <SidebarMenuSub className="mr-0 pr-0">
+          {subagents.map((child) => {
+            const done = !subagentAsks(child) && subagentPhase(child) === 'done'
+            return (
+              <SidebarMenuSubItem key={child.id}>
+                <SidebarMenuSubButton isActive={child.id === open} render={<Link to={link(`/agents/${child.id}`)} />} title={child.subtask?.task}>
+                  <SubagentIcon agent={child} />
+                  <span className={cn('truncate', done && 'text-muted-foreground')}>{child.subtask?.task ?? child.name}</span>
+                </SidebarMenuSubButton>
+              </SidebarMenuSubItem>
+            )
+          })}
+        </SidebarMenuSub>
+      </div>
+    </div>
+  )
+}
+
+const subagentLabels: Record<SubagentPhase, string> = {
+  working: 'Working',
+  starting: 'Starting',
+  done: 'Done',
+  failed: 'Failed',
+  stopped: 'Stopped',
+}
+
+function SubagentIcon({ agent }: { agent: Agent }) {
+  const phase = subagentPhase(agent)
+  const label = subagentAsks(agent) ? 'Needs your input' : subagentLabels[phase]
+  return (
+    <span role="img" aria-label={label} title={label} className="flex size-4 shrink-0 items-center justify-center">
+      {subagentAsks(agent) ? (
+        <MessageCircleQuestionIcon className="size-3.5 text-amber-500" />
+      ) : phase === 'working' || phase === 'starting' ? (
+        <Spinner className="size-3.5 text-muted-foreground" aria-hidden />
+      ) : phase === 'done' ? (
+        <CheckIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+      ) : phase === 'failed' ? (
+        <TriangleAlertIcon className="size-3.5 text-destructive" />
+      ) : (
+        <CircleSlashIcon className="size-3.5 text-muted-foreground" />
+      )}
+    </span>
   )
 }
 
