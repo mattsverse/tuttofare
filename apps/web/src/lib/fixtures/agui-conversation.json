@@ -85,6 +85,7 @@
     "type": "RUN_FINISHED"
   },
   {
+    "parentRunId": "run-a",
     "protocolVersion": "1.0",
     "runId": "run-b",
     "threadId": "agent-1",

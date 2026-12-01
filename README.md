@@ -8,7 +8,7 @@ Run persistent agents. One Rust binary serves the API and the embedded web app.
 | --- | --- |
 | `apps/server` | Rust server (axum, utoipa, sqlx). Binary: `tuttofare`. |
 | `apps/server/migrations/{sqlite,postgres}` | One migration per backend, same file name in both. |
-| `apps/web` | Vite + React 19 app (react-router, TanStack Query, TanStack AI, Tailwind v4, shadcn/ui on Base UI). Its chat reads the server's AG-UI stream with TanStack AI (`src/lib/agent-connection.ts`). |
+| `apps/web` | Vite + React 19 app (react-router, TanStack Query, TanStack AI, Tailwind v4, shadcn/ui on Base UI). Its chat follows each agent's durable AG-UI stream with `@durable-streams/client` and TanStack AI (`src/lib/agent-connection.ts`). |
 | `apps/landing` | The public site and documentation: TanStack Start, prerendered to static HTML (`just landing`, `just build-landing` → `apps/landing/dist/client`), served by a Cloudflare Worker's static assets (`wrangler.jsonc`). Each release deploys it to tuttofare.dev (`.github/workflows/landing.yml`); label a pull request `preview` for a preview URL. Docs are Markdown in `apps/landing/content/docs`, loaded with [content-collections](https://www.content-collections.dev) (`content-collections.ts`): front matter sets the title, description, sidebar group and order. |
 | `packages/api` | `@tuttofare/api`: the typed client generated from the server's OpenAPI document. |
 
@@ -105,7 +105,15 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   backoff (1 s doubling to 60 s); `status.last_error` says why.
 - `GET /api/v1/agents/{id}/events` streams the conversation as [AG-UI](https://docs.ag-ui.com) events
   (`apps/server/src/agents/agui.rs`, built on the [`ag-ui`](https://crates.io/crates/ag-ui) crate's types): a
-  `MESSAGES_SNAPSHOT`, then live runs. A send's `run_id` and
+  `MESSAGES_SNAPSHOT`, then live runs. It is a [Durable Streams](https://durablestreams.com) JSON stream
+  (`apps/server/src/agents/stream.rs`, read side only): every response carries `Stream-Next-Offset`, and a
+  reader that comes back with it (`?offset=…`, plus `live=sse` or `live=long-poll` to follow) gets only
+  what it missed, across reconnects and server restarts. The events are kept in `agent_events`; each
+  snapshot replaces the events before it, so an offset older than the one just before the latest snapshot
+  is gone (`410`): the reader drops the runs and questions it follows and reads from the start. The run
+  that goes on after an answered question names the paused run as its `parentRunId`, a question that goes
+  away unanswered ends its run, and runs a crashed server left open end when the next one starts, so
+  replayed runs and questions never stay pending. A send's `run_id` and
   `message_id` become the run's and pi's copy of the message, so a client sees its own ids; runs started
   by triggers get new ids. Each run ends with a fresh snapshot of pi's history. `GET
   /api/v1/spaces/{space_id}/agents/events` streams the status of every agent of the space (the web app's

@@ -40,14 +40,37 @@ export interface ChunkContext {
   sent: Set<string>
   /** Counts interrupt batches; TanStack wants one generation number per batch. */
   batches: number
+  /** Runs this tab saw start or pause on a question, and not end. */
+  following: Set<string>
 }
 
 export function chunkContext(): ChunkContext {
-  return { sent: new Set(), batches: 0 }
+  return { sent: new Set(), batches: 0, following: new Set() }
+}
+
+/**
+ * Ends every run the tab follows, for when it reads the conversation again from the start: the
+ * server no longer has what it missed (410), which may have ended those runs or their questions.
+ */
+export function endFollowedRuns(context: ChunkContext, threadId: string): StreamChunk[] {
+  const ended: StreamChunk[] = [...context.following].map((runId) => ({
+    type: EventType.RUN_FINISHED,
+    threadId,
+    runId,
+    outcome: { type: 'success' },
+    timestamp: Date.now(),
+  }))
+  context.following.clear()
+  return ended
 }
 
 /** The chunk as this client should see it, or `null` to drop it. */
 export function adaptChunk(chunk: StreamChunk, context: ChunkContext): StreamChunk | null {
+  if (chunk.type === EventType.RUN_STARTED) context.following.add(chunk.runId)
+  if (chunk.type === EventType.RUN_FINISHED) {
+    if (chunk.outcome?.type === 'interrupt') context.following.add(chunk.runId)
+    else context.following.delete(chunk.runId)
+  }
   switch (chunk.type) {
     case EventType.TEXT_MESSAGE_START:
     case EventType.TEXT_MESSAGE_CONTENT:

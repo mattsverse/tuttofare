@@ -5,7 +5,9 @@
 //! agent is busy joins the run in progress. So a run opens whenever pi shows activity, under the run
 //! id a client asked for when one is waiting ([`Chat::expect`]), or a new one otherwise. A question
 //! the agent asks ends the run with an interrupt (`RUN_FINISHED` with an `interrupt` outcome); the
-//! answer opens the next run while pi carries on with the same one. When pi settles, the
+//! answer opens the next run while pi carries on with the same one, with the paused run as its
+//! `parentRunId`, so clients take the question as answered once that run ends. A question that goes
+//! away unanswered (the agent stopped or settled) ends its run with a success. When pi settles, the
 //! conversation as pi stored it follows as a `MESSAGES_SNAPSHOT`, so every client ends up showing
 //! exactly that.
 //!
@@ -16,8 +18,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use ag_ui::{
-    AssistantMessage, Event, Interrupt, JsonObject, Message, ReasoningMessage, TextMessageRole,
-    ToolCall, ToolCallResultEvent, ToolCallStartEvent, ToolMessage, ToolResultRole,
+    AssistantMessage, Event, Interrupt, JsonObject, Message, ReasoningMessage, RunStartedEvent,
+    TextMessageRole, ToolCall, ToolCallResultEvent, ToolCallStartEvent, ToolMessage,
+    ToolResultRole,
 };
 use serde_json::{Value, json};
 
@@ -59,8 +62,14 @@ pub struct Chat {
     pending: Vec<InputRequest>,
     /// The run they interrupted and the `RUN_FINISHED` that did it, replayed to late subscribers.
     interrupt: Option<(String, Event)>,
+    /// The run the last question paused, until a run goes on from it ([`Chat::open`]) or the
+    /// question goes away unanswered ([`Chat::withdraw`]).
+    paused: Option<String>,
     /// Ids pi messages were streamed under, by [`message_key`].
     streamed: HashMap<String, String>,
+    /// What follows the last snapshot for a client that starts with it, taken by
+    /// [`Chat::take_catch_up`].
+    snapshot_catch_up: Option<Vec<Event>>,
     seq: u64,
 }
 
@@ -75,9 +84,20 @@ impl Chat {
             echoes: VecDeque::new(),
             pending: Vec::new(),
             interrupt: None,
+            paused: None,
             streamed: HashMap::new(),
+            snapshot_catch_up: None,
             seq: 0,
         }
+    }
+
+    /// Live message ids start after `n`. The ids an earlier server gave stay in the agent's stored
+    /// stream, so they must not be given again: starting after the stream's length avoids them, as
+    /// each id comes with at least one event.
+    #[must_use]
+    pub const fn with_ids_after(mut self, n: u64) -> Self {
+        self.seq = n;
+        self
     }
 
     /// pi's stored conversation as an AG-UI `MESSAGES_SNAPSHOT`, under the ids its messages were
@@ -92,7 +112,15 @@ impl Chat {
                 .cloned()
                 .unwrap_or_else(|| format!("h{index}"))
         });
-        snapshot_with_ids(history, ids)
+        let snapshot = snapshot_with_ids(history, ids);
+        self.snapshot_catch_up = Some(self.catch_up());
+        snapshot
+    }
+
+    /// What a client starting with the last snapshot needed after it, as things stood when it was
+    /// taken: the run open then, or the questions waiting for an answer.
+    pub const fn take_catch_up(&mut self) -> Option<Vec<Event>> {
+        self.snapshot_catch_up.take()
     }
 
     /// pi finished `message`, streamed under `id`.
@@ -138,10 +166,9 @@ impl Chat {
         let interrupts: Vec<Interrupt> = self.pending.iter().map(interrupt).collect();
         let finished = Event::run_finished_interrupt(self.thread_id.as_str(), run_id, interrupts);
         self.interrupt = Some((run_id.to_owned(), finished.clone()));
-        vec![
-            Event::run_started(self.thread_id.as_str(), run_id),
-            finished,
-        ]
+        let started = self.started(run_id);
+        self.paused = Some(run_id.to_owned());
+        vec![started, finished]
     }
 
     /// What a client that connects now needs after the snapshot: the open run, or the questions
@@ -269,10 +296,9 @@ impl Chat {
         // A settled run waits for nothing; the questions it asked are gone.
         self.pending.clear();
         self.interrupt = None;
-        let mut out: Vec<Event> = history
-            .map(|history| self.snapshot(history))
-            .into_iter()
-            .collect();
+        // Before the snapshot, which replaces it: whoever reads the snapshot has read it too.
+        let mut out: Vec<Event> = self.withdraw().into_iter().collect();
+        out.extend(history.map(|history| self.snapshot(history)));
         out.extend(self.finish());
         out
     }
@@ -290,6 +316,7 @@ impl Chat {
         let interrupts: Vec<Interrupt> = self.pending.iter().map(interrupt).collect();
         let finished =
             Event::run_finished_interrupt(self.thread_id.as_str(), run.as_str(), interrupts);
+        self.paused = Some(run.clone());
         self.interrupt = Some((run, finished.clone()));
         self.assistant = None;
         out.push(finished);
@@ -309,7 +336,9 @@ impl Chat {
         self.pending.clear();
         self.interrupt = None;
         self.echoes.clear();
-        self.finish()
+        let mut out: Vec<Event> = self.withdraw().into_iter().collect();
+        out.extend(self.finish());
+        out
     }
 
     fn open(&mut self, out: &mut Vec<Event>) {
@@ -317,8 +346,27 @@ impl Chat {
             return;
         }
         let run = self.expected.take().unwrap_or_else(new_run_id);
-        out.push(Event::run_started(self.thread_id.as_str(), run.as_str()));
+        out.push(self.started(&run));
         self.run = Some(run);
+    }
+
+    /// `RUN_STARTED` for `run`. A run that goes on after a question names the run it paused as its
+    /// parent: clients take the question as answered once it ends.
+    fn started(&mut self, run: &str) -> Event {
+        let mut started = RunStartedEvent::new(self.thread_id.as_str(), run);
+        started.parent_run_id = self
+            .paused
+            .take()
+            .filter(|paused| paused != run)
+            .map(Into::into);
+        started.into()
+    }
+
+    /// The paused run's question went away unanswered: the run ends, so clients drop the question.
+    fn withdraw(&mut self) -> Option<Event> {
+        self.paused
+            .take()
+            .map(|run| Event::run_finished_success(self.thread_id.as_str(), run))
     }
 
     fn finish(&mut self) -> Vec<Event> {
@@ -580,6 +628,49 @@ mod tests {
     }
 
     #[test]
+    fn the_run_after_an_answer_names_the_one_it_paused() {
+        let mut chat = Chat::new("agent-1");
+        run(&mut chat, &[json!({"type": "agent_start"})]);
+        let asked = json(chat.ask(&question()));
+        chat.resolved("ui-1");
+        let resumed = run(
+            &mut chat,
+            &[
+                json!({"type": "tool_execution_end", "toolCallId": "t", "result": {"content": "Yes"}}),
+            ],
+        );
+        assert_eq!(resumed[0]["parentRunId"], asked[0]["runId"]);
+        // Only that run: the one after it starts afresh.
+        chat.settle(None);
+        let next = run(&mut chat, &[json!({"type": "agent_start"})]);
+        assert!(next[0].get("parentRunId").is_none(), "{}", next[0]);
+    }
+
+    #[test]
+    fn questions_that_go_away_unanswered_end_their_run() {
+        let stop: fn(&mut Chat) -> Vec<Event> = Chat::stopped;
+        let settle: fn(&mut Chat) -> Vec<Event> = |chat| chat.settle(None);
+        for end in [stop, settle] {
+            let mut chat = Chat::new("agent-1");
+            run(&mut chat, &[json!({"type": "agent_start"})]);
+            let asked = json(chat.ask(&question()));
+            let ended = json(end(&mut chat));
+            assert_eq!(types(&ended), ["RUN_FINISHED"]);
+            assert_eq!(ended[0]["runId"], asked[0]["runId"]);
+            assert_eq!(ended[0]["outcome"]["type"], "success");
+        }
+    }
+
+    #[test]
+    fn a_settle_ends_the_unanswered_question_before_its_snapshot() {
+        let mut chat = Chat::new("agent-1");
+        run(&mut chat, &[json!({"type": "agent_start"})]);
+        chat.ask(&question());
+        let settled = json(chat.settle(Some(&[])));
+        assert_eq!(types(&settled), ["RUN_FINISHED", "MESSAGES_SNAPSHOT"]);
+    }
+
+    #[test]
     fn asking_an_open_question_again_changes_nothing() {
         let mut chat = Chat::new("agent-1");
         run(&mut chat, &[json!({"type": "agent_start"})]);
@@ -605,6 +696,11 @@ mod tests {
         chat.expect("run-b".into(), None);
         let refused = json(chat.refuse("run-b"));
         assert_eq!(types(&refused), ["RUN_STARTED", "RUN_FINISHED"]);
+        assert_ne!(
+            refused[0]["parentRunId"],
+            Value::Null,
+            "goes on from the paused run"
+        );
         assert_eq!(refused[1]["runId"], "run-b");
         assert_eq!(refused[1]["outcome"]["type"], "interrupt");
         assert_eq!(refused[1]["outcome"]["interrupts"][0]["id"], "ui-1");

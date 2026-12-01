@@ -1314,10 +1314,16 @@ export const zStreamAgentEventsPath = z.object({
     id: z.string()
 });
 
-/**
- * AG-UI events
- */
-export const zStreamAgentEventsResponse = z.record(z.string(), z.unknown());
+export const zStreamAgentEventsQuery = z.object({
+    offset: z.optional(z.string()),
+    live: z.optional(z.string()),
+    cursor: z.optional(z.string())
+});
+
+export const zStreamAgentEventsResponse = z.union([
+    z.array(z.record(z.string(), z.unknown())),
+    z.void()
+]);
 
 export const zAnswerInputBody = zAnswerInputRequest;
 

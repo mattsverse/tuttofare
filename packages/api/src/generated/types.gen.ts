@@ -2398,23 +2398,45 @@ export type StreamAgentEventsData = {
          */
         id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * `-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`
+         */
+        offset?: string;
+        /**
+         * `long-poll` or `sse` to follow the agent; none to read what there is
+         */
+        live?: string;
+        /**
+         * The `Stream-Cursor` of the last live read
+         */
+        cursor?: string;
+    };
     url: '/api/v1/agents/{id}/events';
 };
 
 export type StreamAgentEventsErrors = {
+    400: Problem;
     404: Problem;
+    /**
+     * The offset is older than the latest snapshot or past the end: drop the runs and questions followed and read from the start
+     */
+    410: Problem;
 };
 
 export type StreamAgentEventsError = StreamAgentEventsErrors[keyof StreamAgentEventsErrors];
 
 export type StreamAgentEventsResponses = {
     /**
-     * AG-UI events
+     * AG-UI events; a `text/event-stream` with `live=sse`
      */
-    200: {
+    200: Array<{
         [key: string]: unknown;
-    };
+    }>;
+    /**
+     * Long-poll: nothing new came
+     */
+    204: void;
 };
 
 export type StreamAgentEventsResponse = StreamAgentEventsResponses[keyof StreamAgentEventsResponses];

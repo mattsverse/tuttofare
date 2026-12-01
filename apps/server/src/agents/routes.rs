@@ -3,8 +3,9 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::Response;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use futures_util::{Stream, StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -15,9 +16,10 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use super::stream::{Live, Offset};
 use super::{
-    AgentEvent, AgentFields, AgentRecord, AgentStatus, AnswerError, Avatar, DesiredState,
-    InputAnswer, StatusChange, Subtask, TaskState, subagents,
+    AgentFields, AgentRecord, AgentStatus, AnswerError, Avatar, DesiredState, InputAnswer,
+    StatusChange, Subtask, TaskState, subagents,
 };
 use crate::app::AppState;
 use crate::auth::CurrentUser;
@@ -628,60 +630,75 @@ async fn send_message(
     }))
 }
 
-/// The agent's conversation as an [AG-UI](https://docs.ag-ui.com) event stream: one JSON event
-/// per server-sent `data` line. It opens with a `MESSAGES_SNAPSHOT` (when the agent is running) and
-/// the run in progress or the questions waiting for an answer, then follows the agent live. Runs
-/// take the `run_id` of the send that started them; questions end a run with an `interrupt`
-/// outcome whose items carry the `InputRequest` in `metadata["tuttofare:inputRequest"]`. Each run
-/// ends with a fresh snapshot of the conversation as pi stored it.
+#[derive(Deserialize)]
+struct EventsQuery {
+    offset: Option<String>,
+    live: Option<String>,
+    cursor: Option<String>,
+}
+
+/// The agent's conversation as a [Durable Streams](https://durablestreams.com) JSON stream of
+/// [AG-UI](https://docs.ag-ui.com) events, which readers resume from the `Stream-Next-Offset` of
+/// their last read. Without `live` it returns what there is as a JSON array; `live=long-poll` waits
+/// for more when there is nothing new (`204` when none comes); `live=sse` streams `data` events
+/// (JSON arrays), each followed by a `control` event with the offset to resume from.
+///
+/// Read from the start, it opens with a `MESSAGES_SNAPSHOT` of the conversation and the run in
+/// progress or the questions waiting for an answer, then follows the agent. Runs take the `run_id`
+/// of the send that started them; questions end a run with an `interrupt` outcome whose items carry
+/// the `InputRequest` in `metadata["tuttofare:inputRequest"]`. Each run ends with a fresh snapshot
+/// of the conversation as pi stored it, which stands for everything before it: an older offset is
+/// gone (`410`), and the reader drops the runs and questions it follows and reads from the start.
 #[utoipa::path(
     get,
     path = "/api/v1/agents/{id}/events",
     tag = "agents",
     operation_id = "streamAgentEvents",
-    params(("id" = String, Path, description = "Agent id")),
+    params(
+        ("id" = String, Path, description = "Agent id"),
+        ("offset" = Option<String>, Query, description = "`-1` (the default) to read from the start, `now` for only what comes next, or a `Stream-Next-Offset`"),
+        ("live" = Option<String>, Query, description = "`long-poll` or `sse` to follow the agent; none to read what there is"),
+        ("cursor" = Option<String>, Query, description = "The `Stream-Cursor` of the last live read"),
+    ),
     responses(
-        (status = OK, content_type = "text/event-stream", body = Object, description = "AG-UI events"),
+        (status = OK, content_type = "application/json", body = Vec<Object>, description = "AG-UI events; a `text/event-stream` with `live=sse`"),
+        (status = NO_CONTENT, description = "Long-poll: nothing new came"),
+        (status = BAD_REQUEST, body = Problem),
         (status = NOT_FOUND, body = Problem),
+        (status = GONE, body = Problem, description = "The offset is older than the latest snapshot or past the end: drop the runs and questions followed and read from the start"),
     )
 )]
 async fn agent_events(
     State(state): State<AppState>,
     current: CurrentUser,
     Path(id): Path<String>,
-) -> ApiResult<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
+    Query(query): Query<EventsQuery>,
+) -> ApiResult<Response> {
     super::get_for(&state.db, &current, &id).await?;
-    let (catch_up, events) = state.agents.subscribe_chat(&id);
-    let first = snapshot_of(&state, &id).await.into_iter().chain(catch_up);
-    let first = stream::iter(first.map(|event| Ok(agui_event(&event))));
-    let rest = BroadcastStream::new(events).filter_map(move |item| {
-        let state = state.clone();
-        let id = id.clone();
-        async move {
-            match item {
-                Ok(AgentEvent::Agui(event)) => Some(Ok(agui_event(&event))),
-                Ok(AgentEvent::Status(_)) => None,
-                // Events were dropped: start over from what pi stored.
-                Err(BroadcastStreamRecvError::Lagged(_)) => snapshot_of(&state, &id)
-                    .await
-                    .map(|event| Ok(agui_event(&event))),
-            }
+    let from = Offset::parse(query.offset.as_deref()).ok_or_else(|| {
+        ApiError::BadRequest(
+            "invalid_offset",
+            "offset must be -1, now or a Stream-Next-Offset.".into(),
+        )
+    })?;
+    let live = match query.live.as_deref() {
+        None => None,
+        Some("long-poll") => Some(Live::LongPoll),
+        Some("sse") => Some(Live::Sse),
+        Some(_) => {
+            return Err(ApiError::BadRequest(
+                "invalid_live",
+                "live must be long-poll or sse.".into(),
+            ));
         }
-    });
-    Ok(Sse::new(first.chain(rest)).keep_alive(KeepAlive::default()))
-}
-
-/// The agent's conversation as a `MESSAGES_SNAPSHOT`, if its process is running.
-async fn snapshot_of(state: &AppState, id: &str) -> Option<ag_ui::Event> {
-    let process = state.agents.process(id)?;
-    let history = super::history(&process).await?;
-    Some(state.agents.snapshot(id, &history))
-}
-
-fn agui_event(event: &ag_ui::Event) -> SseEvent {
-    SseEvent::default()
-        .json_data(event)
-        .unwrap_or_else(|_| SseEvent::default().comment("unserializable event"))
+    };
+    super::stream::respond(
+        state.agents.chat_stream(&id),
+        from,
+        live,
+        query.cursor.as_deref(),
+    )
+    .await
 }
 
 fn json_event(name: &str, data: &impl Serialize) -> SseEvent {

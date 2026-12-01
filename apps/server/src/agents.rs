@@ -3,6 +3,7 @@
 pub mod agui;
 mod ask;
 mod routes;
+pub mod stream;
 pub mod subagents;
 mod supervisor;
 pub mod tools;
@@ -12,8 +13,9 @@ use utoipa::ToSchema;
 
 pub use routes::router;
 pub use supervisor::{
-    AgentEvent, AgentStatus, Answer, AnswerError, InputAnswer, InputField, InputKind, InputRequest,
-    Question, RunState, SIGNED_IN, Settled, SkillDraft, StatusChange, Supervisor, history,
+    AgentEvent, AgentStatus, Answer, AnswerError, ChatStream, InputAnswer, InputField, InputKind,
+    InputRequest, Question, RunState, SIGNED_IN, Settled, SkillDraft, StatusChange, Supervisor,
+    history,
 };
 
 use crate::auth::CurrentUser;
