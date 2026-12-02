@@ -9,6 +9,7 @@ pub mod connectors;
 pub mod db;
 pub mod error;
 pub mod health;
+pub mod memories;
 pub mod openapi;
 pub mod providers;
 pub mod runtime;

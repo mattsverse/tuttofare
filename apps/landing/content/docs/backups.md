@@ -8,7 +8,8 @@ order: 10
 ## What to back up
 
 1. **The database**: the SQLite file or your Postgres database.
-2. **The data directory**: agents' working directories and conversation history.
+2. **The data directory**: agents' working directories, conversation history and memories
+   (`agents/<id>/memories.db`, SQLite files in WAL mode, even with Postgres).
 3. **The secret key**: `secret.key` in the data directory, or wherever you keep `TUTTOFARE_SECRET_KEY`.
    Without it, every secret, connector credential and secret manager credential is unreadable.
 

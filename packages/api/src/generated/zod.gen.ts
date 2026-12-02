@@ -472,6 +472,17 @@ export const zInstallConnectorRequest = z.object({
 });
 
 /**
+ * A memory of an agent.
+ */
+export const zMemory = z.object({
+    content: z.string(),
+    created_at: z.int(),
+    id: z.string(),
+    pinned: z.boolean(),
+    updated_at: z.int()
+});
+
+/**
  * What the agent did with a message.
  */
 export const zMessageDisposition = z.enum([
@@ -1340,6 +1351,16 @@ export const zAnswerInputPath = z.object({
 });
 
 export const zAnswerInputResponse = z.void();
+
+export const zListAgentMemoriesPath = z.object({
+    id: z.string()
+});
+
+export const zListAgentMemoriesQuery = z.object({
+    query: z.optional(z.string())
+});
+
+export const zListAgentMemoriesResponse = z.array(zMemory);
 
 export const zListMessagesPath = z.object({
     id: z.string()

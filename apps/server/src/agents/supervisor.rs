@@ -5,7 +5,8 @@
 //! stream ([`super::stream`]) outlive its processes, so subscribers keep them across restarts.
 //!
 //! Files live in `<agents_dir>/<id>/`: `home` (pi settings and credentials), `work` (the working
-//! directory) and `sessions` (conversation history, resumed with `--continue`).
+//! directory), `sessions` (conversation history, resumed with `--continue`) and
+//! [`crate::memories::FILE`] (its memories).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ use crate::computers::{self, ComputerControl, Computers, ControlChange, Takeover
 use crate::connectors::Connectors;
 use crate::db::Db;
 use crate::error::ApiError;
+use crate::memories::Memories;
 use crate::runtime::{DIALOG_METHODS, PiProcess, RpcError, Runtime, SpawnOptions};
 use crate::secrets::Secrets;
 use crate::skills;
@@ -347,6 +349,8 @@ struct Inner {
     /// Gives agents their connectors (MCP servers).
     connectors: Connectors,
     agents_dir: PathBuf,
+    /// Each agent's memories, in its own file.
+    memories: Memories,
     handles: Mutex<HashMap<String, Arc<Handle>>>,
     /// Conversation streams read from the database on start, each taken by its agent's handle.
     loaded: Mutex<HashMap<String, Log>>,
@@ -577,6 +581,7 @@ impl Supervisor {
                 scheduler,
                 computers,
                 connectors,
+                memories: Memories::new(agents_dir.clone()),
                 agents_dir,
                 handles: Mutex::default(),
                 loaded: Mutex::default(),
@@ -1041,6 +1046,11 @@ impl Supervisor {
     }
 
     #[must_use]
+    pub fn memories(&self) -> &Memories {
+        &self.inner.memories
+    }
+
+    #[must_use]
     pub fn agent_dir(&self, id: &str) -> PathBuf {
         self.inner.agents_dir.join(id)
     }
@@ -1189,6 +1199,7 @@ impl Supervisor {
     pub async fn forget(&self, id: &str, space_id: Option<&str>) -> std::io::Result<()> {
         self.stop(id).await;
         lock(&self.inner.handles).remove(id);
+        self.inner.memories.close(id).await;
         if let Some(space_id) = space_id {
             self.inner.statuses.removed(id, space_id);
         }
@@ -1921,7 +1932,8 @@ impl Inner {
             .map_err(|error| format!("could not write {}: {error}", dir.display()))
     }
 
-    /// The agent's instructions, and for a sub-agent what it is and what for.
+    /// The agent's instructions, for a sub-agent what it is and what for, and for other agents
+    /// their memories.
     async fn system_prompt(&self, agent: &super::AgentRecord) -> Result<String, String> {
         let mut system = agent.instructions.clone();
         if let Some(subtask) = &agent.subtask
@@ -1937,6 +1949,19 @@ impl Inner {
                 &subtask.task,
                 subtask.computer,
             ));
+        }
+        // Only agents a person made have the memory tools.
+        if agent.subtask.is_none() {
+            match self.memories.prompt(&agent.id).await {
+                Ok(memories) => {
+                    if !system.is_empty() {
+                        system.push_str("\n\n");
+                    }
+                    system.push_str(&memories);
+                }
+                // The agent still works without them, and `recall` reports the problem.
+                Err(error) => tracing::warn!(agent = %agent.id, %error, "could not read memories"),
+            }
         }
         Ok(system)
     }

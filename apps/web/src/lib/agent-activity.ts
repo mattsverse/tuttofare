@@ -2,11 +2,12 @@ import {
   type Agent,
   type AgentStatus,
   getAgentQueryKey,
+  listAgentMemoriesQueryKey,
   listAgentsQueryKey,
   listSkillsQueryKey,
   listTriggersQueryKey,
 } from '@tuttofare/api'
-import { matchQuery, type Query } from '@tanstack/react-query'
+import { matchQuery, type Query, type QueryFilters } from '@tanstack/react-query'
 import { useEffect, useSyncExternalStore } from 'react'
 import { zAgentStatusItem } from '@tuttofare/api/zod'
 import * as z from 'zod/mini'
@@ -120,12 +121,18 @@ function refetchAgents(spaceId: string) {
     // Those not shown load when they are next; marking them stale would not last, as the stream's
     // statuses written into them mark them fresh again.
     queryClient.removeQueries({ ...filter, type: 'inactive' })
-    // A refetch would join a first load already out, which may have read the server before now:
-    // stop those, so the loads that follow start after.
-    const firstLoads = { ...filter, predicate: (query: Query) => query.state.data === undefined }
-    void queryClient.cancelQueries(firstLoads).then(() => queryClient.invalidateQueries(filter))
+    reload(filter)
   }
 }
+
+/** Refetches the queries `filter` matches, after any read from the server before now. */
+function reload(filter: QueryFilters) {
+  // A refetch would join a first load already out, which may have read the server before now:
+  // stop those, so the loads that follow start after.
+  const firstLoads = { ...filter, predicate: (query: Query) => query.state.data === undefined }
+  void queryClient.cancelQueries(firstLoads).then(() => queryClient.invalidateQueries(filter))
+}
+
 
 type Latest = Map<string, AgentStatus | 'removed'>
 
@@ -182,6 +189,13 @@ export function followAgentStatuses(
       if (item.data.type === 'status') {
         latest.set(item.data.agent_id, item.data.status)
         applyStatus(spaceId, item.data.agent_id, item.data.status)
+        // An agent that is not working may have changed its memories since they were read: in a run
+        // that settled, stopped or crashed, maybe one this stream never saw, as it keeps only each
+        // agent's latest status. Statuses change rarely, and only searches on screen load again.
+        // Without a query, the key matches every search.
+        if (!item.data.status.busy) {
+          reload({ queryKey: listAgentMemoriesQueryKey({ path: { id: item.data.agent_id } }) })
+        }
       } else {
         latest.set(item.data.agent_id, 'removed')
         removeAgent(spaceId, item.data.agent_id)
@@ -190,7 +204,13 @@ export function followAgentStatuses(
   }
   const stopKeeping = keepLatest(latest)
   refetchAgents(spaceId)
-  return follow(url.href, signal, onItems, { ...options, onRestart: () => refetchAgents(spaceId) }).finally(stopKeeping)
+  const onRestart = () => {
+    refetchAgents(spaceId)
+    // An agent's status may read the same after the restart though it saved memories meanwhile,
+    // such as one still in its first run.
+    reload({ queryKey: [{ _id: 'listAgentMemories' }] })
+  }
+  return follow(url.href, signal, onItems, { ...options, onRestart }).finally(stopKeeping)
 }
 
 /** Keeps the status of every agent of the space current in the query cache, from the server's stream. */

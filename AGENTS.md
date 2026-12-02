@@ -10,6 +10,7 @@ See README.md for layout and commands. Rules that are not obvious from the code:
 - SQL must run on SQLite and Postgres through sqlx's `Any` driver: bind with `$1, $2, …`, timestamps are
   `BIGINT` epoch milliseconds, ids are UUIDv7 `TEXT`, no `BOOLEAN` columns (store text or integers).
   Every migration needs a twin in `migrations/sqlite` and `migrations/postgres` (`just new-migration`).
+  The exception is `migrations/memories`: each agent's own `memories.db`, always SQLite, no twin.
 - Errors are `ApiError` → RFC 9457 problem JSON with a stable `code`. The web app reads it with
   `isProblem` / `problemMessage` from `@tuttofare/api`.
 - Clippy runs strict (`[workspace.lints]` in `Cargo.toml`: pedantic, nursery, cargo and a curated set of

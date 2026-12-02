@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
-import { type Agent, type AgentStatus, getAgentQueryKey, listAgentsQueryKey, listSubagentsQueryKey } from '@tuttofare/api'
+import {
+  type Agent,
+  type AgentStatus,
+  getAgentQueryKey,
+  listAgentMemoriesQueryKey,
+  listAgentsQueryKey,
+  listSubagentsQueryKey,
+} from '@tuttofare/api'
 import { QueryObserver } from '@tanstack/react-query'
 import { followAgentStatuses } from './agent-activity'
 import { queryClient } from './query'
@@ -64,7 +71,7 @@ function serve(lists: { agents: () => Agent[] | Promise<Agent[]>; subagents: () 
  * it answers 404 (the follower ends), or with `hold`, waits until the reader stops, as a live read
  * with nothing new does.
  */
-function fakeServer(responses: Array<() => Response>, { hold = false } = {}) {
+function fakeServer(responses: Array<() => Response | Promise<Response>>, { hold = false } = {}) {
   const offsets: Array<string | null> = []
   const { promise: done, resolve: drained } = Promise.withResolvers<void>()
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -253,6 +260,152 @@ test('a newer status wins over an older one and a load in flight, on every query
   lists.stop()
   expect(listed()).toEqual(['a:false:running'])
   expect(queryClient.getQueryData<Agent>(pageKey)?.status.busy).toBe(false)
+})
+
+/** Lets every load and reload already started finish. */
+const quiet = async () => {
+  for (let i = 0; i < 5; i++) await settle()
+}
+
+/** Observes the agent's memories, searched for `query`, as the panel would. */
+function memories(query: string, read: () => unknown) {
+  const observer = new QueryObserver(queryClient, {
+    queryKey: listAgentMemoriesQueryKey({ path: { id: 'a' }, query: query ? { query } : undefined }),
+    queryFn: read,
+    staleTime: Infinity,
+  })
+  return { observer, stop: observer.subscribe(() => {}) }
+}
+
+test('an agent that settles has every search of its memories read again, though its list moved on', async () => {
+  const lists = serve({ agents: () => [agent('a')], subagents: () => [] })
+  const reads: string[] = []
+  const searches = ['', 'deploy'].map((query) => memories(query, () => (reads.push(query), [])))
+  let before = 0
+  const server = fakeServer([
+    items([{ type: 'status', agent_id: 'a', status: status({ busy: true }) }], 'run1-1'),
+    async () => {
+      await quiet()
+      // A refetch of the list read the settled status before the stream delivered it.
+      queryClient.setQueryData<Agent[]>(agentsKey, [agent('a', { settled_at: 5 })])
+      before = reads.length
+      return items([{ type: 'status', agent_id: 'a', status: status({ settled_at: 5 }) }], 'run1-2')()
+    },
+  ])
+  await follow(server)
+  for (let i = 0; i < 5; i++) await settle()
+  searches.forEach((search) => search.stop())
+  lists.stop()
+  expect(reads.slice(before).toSorted()).toEqual(['', 'deploy'])
+})
+
+test("an agent's first status reads its memories again: it may have settled before following began", async () => {
+  const lists = serve({ agents: () => [agent('a')], subagents: () => [] })
+  let onServer = ['before']
+  let reads = 0
+  const search = memories('', () => (reads++, onServer))
+  await settle()
+  const server = fakeServer([
+    async () => {
+      // Following started, and its reloads are done, before the agent remembered something and
+      // settled.
+      await quiet()
+      onServer = ['after']
+      return items([{ type: 'status', agent_id: 'a', status: status({ settled_at: 5 }) }], 'run1-1')()
+    },
+  ])
+  await follow(server)
+  for (let i = 0; i < 5; i++) await settle()
+  search.stop()
+  lists.stop()
+  expect(reads).toBe(2)
+  expect(search.observer.getCurrentResult().data).toEqual(['after'])
+})
+
+test('a server restart reads memories again, though the status reads the same', async () => {
+  const lists = serve({ agents: () => [agent('a')], subagents: () => [] })
+  let onServer = ['before']
+  const search = memories('', () => onServer)
+  const server = fakeServer([
+    items([{ type: 'status', agent_id: 'a', status: status({ busy: true }) }], 'run1-1'),
+    async () => {
+      await quiet()
+      // Saved during the agent's first run, which the restart then cut short: never settled.
+      onServer = ['after']
+      return gone()
+    },
+    items([{ type: 'status', agent_id: 'a', status: status({ busy: true }) }], 'run2-1'),
+  ])
+  await follow(server)
+  await quiet()
+  search.stop()
+  lists.stop()
+  expect(search.observer.getCurrentResult().data).toEqual(['after'])
+})
+
+test('an agent stopped before its run settles has its memories read again', async () => {
+  const lists = serve({ agents: () => [agent('a')], subagents: () => [] })
+  let onServer = ['before']
+  const search = memories('', () => onServer)
+  const server = fakeServer([
+    items([{ type: 'status', agent_id: 'a', status: status({ busy: true }) }], 'run1-1'),
+    async () => {
+      await quiet()
+      // Saved, then stopped mid-run: no longer busy, never settled.
+      onServer = ['after']
+      return items([{ type: 'status', agent_id: 'a', status: status({ state: 'stopped' }) }], 'run1-2')()
+    },
+  ])
+  await follow(server)
+  await quiet()
+  search.stop()
+  lists.stop()
+  expect(search.observer.getCurrentResult().data).toEqual(['after'])
+})
+
+test('memories are read again though the stream never saw the agent work', async () => {
+  const lists = serve({ agents: () => [agent('a')], subagents: () => [] })
+  let onServer = ['before']
+  const search = memories('', () => onServer)
+  const server = fakeServer([
+    items([{ type: 'status', agent_id: 'a', status: status() }], 'run1-1'),
+    async () => {
+      await quiet()
+      // While the reader was away, the agent worked, saved and was stopped: the stream keeps only
+      // the latest status.
+      onServer = ['after']
+      return items([{ type: 'status', agent_id: 'a', status: status({ state: 'stopped' }) }], 'run1-2')()
+    },
+  ])
+  await follow(server)
+  await quiet()
+  search.stop()
+  lists.stop()
+  expect(search.observer.getCurrentResult().data).toEqual(['after'])
+})
+
+test('a first read of memories out when the agent settles is replaced by one after', async () => {
+  const lists = serve({ agents: () => [agent('a')], subagents: () => [] })
+  const { promise: old, resolve: answerOld } = Promise.withResolvers<string[]>()
+  let reads = 0
+  let search: ReturnType<typeof memories> | undefined
+  const server = fakeServer([
+    items([{ type: 'status', agent_id: 'a', status: status({ busy: true }) }], 'run1-1'),
+    async () => {
+      await quiet()
+      // The panel opens while the agent works: its read sees the memories from before.
+      search = memories('', () => (++reads === 1 ? old : ['saved while working']))
+      return items([{ type: 'status', agent_id: 'a', status: status({ settled_at: 5 }) }], 'run1-2')()
+    },
+  ])
+  await follow(server)
+  for (let i = 0; i < 5; i++) await settle()
+  answerOld([])
+  for (let i = 0; i < 5; i++) await settle()
+  search?.stop()
+  lists.stop()
+  expect(reads).toBe(2)
+  expect(search?.observer.getCurrentResult().data).toEqual(['saved while working'])
 })
 
 test('loads finish however often statuses change', async () => {

@@ -51,11 +51,23 @@ Besides pi's own tools (files, shell and search in its working directory), each 
 | `get_profile`, `set_description`, `set_avatar` | Read and update its own profile. |
 | `list_triggers`; `create_`, `update_` and `delete_` `schedule`, `watch` and `webhook` | Propose changes to its own [triggers](/docs/triggers). An owner approves each one first. |
 | `list_approvals`, `withdraw_approval` | See its requests and what became of them, or take one back. |
+| `remember`, `recall`, `update_memory`, `forget` | Keep [memories](#memories) across conversations. |
 | `list_agents`, `send_message` | See the other agents of its space and message them. |
 | `spawn_subagent`, `list_subagents`, `message_subagent`, `stop_subagent` | Run helpers. |
 | `ask_user` | Ask a person. |
 
-These tools reach only the agent's own row and triggers, and need no credentials.
+These tools reach only the agent's own row, triggers and memories, and need no credentials.
+
+## Memories
+
+An agent writes down what it will need in later conversations, such as what you prefer, who is who or why
+something was decided. Each memory is a short note of up to 4 KB. When it starts, an agent's instructions list
+all its pinned memories (up to 8 KB together) and up to its 20 latest (8 KB at most); it searches the rest with `recall`, which matches word forms
+("deploying" finds "deploys").
+
+Memories belong to one agent: other agents and its sub-agents cannot read them. People of the space see them,
+and search them, in the agent's details panel; only the agent changes them. Ask it to remember or forget
+something and it will.
 
 ## Messages between agents
 
@@ -90,5 +102,6 @@ deleting an agent does the same to its sub-agents.
 
 ## Where its files are
 
-Each agent has a folder `<data-dir>/agents/<id>/` with `home`, `work` and `sessions`. Its process gets a
+Each agent has a folder `<data-dir>/agents/<id>/` with `home`, `work`, `sessions` and `memories.db` (its
+memories, a SQLite file even when the server uses Postgres). Its process gets a
 cleared environment: only `PATH`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`, its own `HOME`, and the space's secrets.

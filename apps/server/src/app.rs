@@ -60,6 +60,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         .merge(crate::computers::router())
         .merge(crate::connectors::router())
         .merge(crate::skills::router())
+        .merge(crate::memories::router())
         .merge(crate::channels::router())
 }
 

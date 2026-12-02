@@ -453,3 +453,114 @@ async fn agents_message_each_other() {
     );
     assert_eq!(app.prompts(&writer).len(), 1);
 }
+
+#[tokio::test]
+async fn agents_keep_memories_in_their_own_file() {
+    let app = test_app().await;
+    let id = app.create_agent().await;
+    let other = app.create_agent().await;
+    app.wait_for(&id, is_state("running")).await;
+    let file = app.dir.path().join("agents").join(&id).join("memories.db");
+    let instructions = app
+        .dir
+        .path()
+        .join("agents")
+        .join(&id)
+        .join("home/instructions.md");
+    assert!(
+        std::fs::read_to_string(&instructions)
+            .unwrap()
+            .contains("You have no memories yet.")
+    );
+    assert!(!file.exists());
+
+    let saved = tool(
+        &app,
+        &id,
+        json!({"tool": "remember", "params": {"content": "The person deploys on Fridays.", "pinned": true}}),
+    )
+    .await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    let memory_id = saved["result"]["id"].as_str().unwrap().to_owned();
+    assert!(file.exists());
+    let empty = tool(
+        &app,
+        &id,
+        json!({"tool": "remember", "params": {"content": "  "}}),
+    )
+    .await;
+    assert_eq!(empty["ok"], false, "{empty}");
+
+    let found = tool(
+        &app,
+        &id,
+        json!({"tool": "recall", "params": {"query": "deploying"}}),
+    )
+    .await;
+    assert_eq!(found["result"][0]["id"], memory_id.as_str(), "{found}");
+    let elsewhere = tool(
+        &app,
+        &other,
+        json!({"tool": "recall", "params": {"query": "deploy"}}),
+    )
+    .await;
+    assert_eq!(elsewhere["result"], json!([]), "{elsewhere}");
+    let theirs = tool(
+        &app,
+        &other,
+        json!({"tool": "forget", "params": {"id": memory_id}}),
+    )
+    .await;
+    assert_eq!(theirs["ok"], false, "{theirs}");
+
+    let updated = tool(
+        &app,
+        &id,
+        json!({"tool": "update_memory", "params": {"id": memory_id, "content": "The person deploys on Thursdays."}}),
+    )
+    .await;
+    assert_eq!(updated["result"]["pinned"], true, "{updated}");
+
+    // People read them; the system prompt lists them at the next start.
+    let (status, listed) = app
+        .call(
+            "GET",
+            &format!("/api/v1/agents/{id}/memories?query=thursday"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["content"], "The person deploys on Thursdays.");
+    app.agents.restart(&id).await;
+    let expected = format!("- [{memory_id}] (pinned) The person deploys on Thursdays.");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&instructions)
+        .unwrap_or_default()
+        .contains(&expected)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "memories not in the prompt"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let forgotten = tool(
+        &app,
+        &id,
+        json!({"tool": "forget", "params": {"id": memory_id}}),
+    )
+    .await;
+    assert_eq!(forgotten["ok"], true, "{forgotten}");
+    let (_, listed) = app
+        .call("GET", &format!("/api/v1/agents/{id}/memories"), None)
+        .await;
+    assert_eq!(listed, json!([]));
+
+    // Deleting the agent deletes its memories.
+    let (status, _) = app
+        .call("DELETE", &format!("/api/v1/agents/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!file.exists());
+}
