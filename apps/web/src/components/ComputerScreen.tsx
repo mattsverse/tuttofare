@@ -13,7 +13,7 @@ import {
 import type RFB from '@novnc/novnc'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ExpandIcon, HandIcon, MousePointerClickIcon, RefreshCwIcon, XIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -238,6 +238,53 @@ function useTakeOnOpen(take: boolean, ready: boolean, control: ReturnType<typeof
   }, [take, ready, control])
 }
 
+/**
+ * Shows the screen of `agentId`'s computer in `target`, keeping the viewer in `rfb`, and returns what
+ * closes it. noVNC is large and only needed here, so it loads on first use: outside the component,
+ * since the React Compiler can't compile one that calls `import()`.
+ */
+function openScreen(
+  target: HTMLElement,
+  agentId: string,
+  rfb: RefObject<RFB | null>,
+  setConnection: (connection: Connection) => void,
+): () => void {
+  let cancelled = false
+  let connected = false
+  void import('@novnc/novnc').then(({ default: NoVnc }) => {
+    if (cancelled) return
+    const client = new NoVnc(target, screenUrl(agentId), { wsProtocols: ['binary'] })
+    client.scaleViewport = true
+    client.background = 'transparent'
+    client.viewOnly = true
+    client.addEventListener('connect', () => {
+      connected = true
+      setConnection({ state: 'connected' })
+      // Opening the screen wakes the computer.
+      void queryClient.invalidateQueries({ queryKey: getComputerQueryKey({ path: { id: agentId } }) })
+    })
+    client.addEventListener('disconnect', () => {
+      rfb.current = null
+      setConnection({
+        state: 'closed',
+        reason: connected
+          ? 'The screen closed. The computer may have gone to sleep.'
+          : 'Could not open the screen. Only computers made from the tuttofare-desktop image have one, and waking a new one can take a few minutes the first time.',
+      })
+      void queryClient.invalidateQueries({ queryKey: getComputerQueryKey({ path: { id: agentId } }) })
+    })
+    rfb.current = client
+  }).catch(() => {
+    // The viewer's chunk failed to load, for example after a deploy replaced it.
+    if (!cancelled) setConnection({ state: 'closed', reason: 'Could not load the screen viewer. Reload the page.' })
+  })
+  return () => {
+    cancelled = true
+    rfb.current?.disconnect()
+    rfb.current = null
+  }
+}
+
 function ScreenView({ agentId, agentName, control: holder, takeoverPending, takeOnOpen, teach, onReconnect, onClose }: ViewProps) {
   const frame = useRef<HTMLDivElement>(null)
   // The Teach bar: asking for the outcome, then the recording (`holder.teach`).
@@ -250,42 +297,7 @@ function ScreenView({ agentId, agentName, control: holder, takeoverPending, take
 
   useEffect(() => {
     const target = screen.current
-    if (!target) return undefined
-    let cancelled = false
-    let connected = false
-    // noVNC is large and only needed here.
-    void import('@novnc/novnc').then(({ default: NoVnc }) => {
-      if (cancelled) return
-      const client = new NoVnc(target, screenUrl(agentId), { wsProtocols: ['binary'] })
-      client.scaleViewport = true
-      client.background = 'transparent'
-      client.viewOnly = true
-      client.addEventListener('connect', () => {
-        connected = true
-        setConnection({ state: 'connected' })
-        // Opening the screen wakes the computer.
-        void queryClient.invalidateQueries({ queryKey: getComputerQueryKey({ path: { id: agentId } }) })
-      })
-      client.addEventListener('disconnect', () => {
-        rfb.current = null
-        setConnection({
-          state: 'closed',
-          reason: connected
-            ? 'The screen closed. The computer may have gone to sleep.'
-            : 'Could not open the screen. Only computers made from the tuttofare-desktop image have one, and waking a new one can take a few minutes the first time.',
-        })
-        void queryClient.invalidateQueries({ queryKey: getComputerQueryKey({ path: { id: agentId } }) })
-      })
-      rfb.current = client
-    }).catch(() => {
-      // The viewer's chunk failed to load, for example after a deploy replaced it.
-      if (!cancelled) setConnection({ state: 'closed', reason: 'Could not load the screen viewer. Reload the page.' })
-    })
-    return () => {
-      cancelled = true
-      rfb.current?.disconnect()
-      rfb.current = null
-    }
+    return target ? openScreen(target, agentId, rfb, setConnection) : undefined
   }, [agentId])
 
   // The server drops input from anyone without control; the viewer stops sending it too.

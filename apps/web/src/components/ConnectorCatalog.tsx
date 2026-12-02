@@ -8,7 +8,7 @@ import {
 } from '@tuttofare/api'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeftIcon, ExternalLinkIcon, SearchIcon } from 'lucide-react'
-import { useId, useMemo, useState } from 'react'
+import { useId, useState } from 'react'
 import { Field } from '@/components/Field'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -36,12 +36,10 @@ export function ConnectorCatalog({
   const catalog = useQuery(listConnectorCatalogOptions())
   const [chosen, setChosen] = useState<CatalogEntry | null>(null)
   const [search, setSearch] = useState('')
-  const entries = useMemo(() => {
-    const query = search.trim().toLowerCase()
-    return (catalog.data ?? []).filter(
-      (entry) => !query || `${entry.name} ${entry.description} ${entry.id}`.toLowerCase().includes(query),
-    )
-  }, [catalog.data, search])
+  const query = search.trim().toLowerCase()
+  const entries = (catalog.data ?? []).filter(
+    (entry) => !query || `${entry.name} ${entry.description} ${entry.id}`.toLowerCase().includes(query),
+  )
 
   if (chosen) {
     return (

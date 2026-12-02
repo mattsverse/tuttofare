@@ -24,7 +24,7 @@ import {
   WebhookIcon,
   WrenchIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AgentApprovals, useRevealedUrls } from '@/components/AgentApprovals'
 import { AgentAvatar } from '@/components/AgentAvatar'
@@ -113,7 +113,7 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
   )
   const asks = useAsks(agent, questions)
   const working = running && agent.status.busy && questions.length === 0
-  const items = useMemo(() => groupRuns(chat.messages, liveTriggers), [chat.messages, liveTriggers])
+  const items = useChatItems(chat.messages, liveTriggers)
   // A run shows its own progress, so it replaces the "Working…" line.
   const runWorking = working && items.at(-1)?.kind === 'run'
   const holding = useHoldUnparsedHistory(agent.id, chat.messages, agent.status.busy)
@@ -149,19 +149,12 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
               <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 py-6">
                 {items.map((item, index) => {
                   const last = index === items.length - 1
-                  if (item.kind === 'run') {
-                    // A trigger isn't the person speaking, so it doesn't pull the view to itself.
-                    return (
-                      <MessageScrollerItem key={item.trigger.id} messageId={item.trigger.id}>
-                        <TriggerRun run={item} running={last && working} />
-                      </MessageScrollerItem>
-                    )
-                  }
-                  const { message } = item
                   return (
-                    <MessageScrollerItem key={message.id} messageId={message.id} scrollAnchor={message.role === 'user'}>
-                      <ChatMessage message={message} streaming={agent.status.busy && last && message.role === 'assistant'} />
-                    </MessageScrollerItem>
+                    <ChatRow
+                      key={item.kind === 'run' ? item.trigger.id : item.message.id}
+                      item={item}
+                      active={last && (item.kind === 'run' ? working : agent.status.busy)}
+                    />
                   )
                 })}
                 {asks.map((ask) => (
@@ -212,6 +205,40 @@ export function AgentChat({ agent, onTakeOver }: { agent: Agent; onTakeOver: () 
     </div>
   )
 }
+
+/**
+ * The conversation's messages grouped into runs (`groupRuns`). Each call hands the last result back,
+ * so a streamed chunk renews only the item it changed and the rows of the others skip rendering.
+ */
+function useChatItems(messages: readonly UIMessage[], live: ReadonlyMap<string, FiredTrigger>): readonly ChatItem[] {
+  const [grouped, setGrouped] = useState(() => ({ messages, live, items: groupRuns(messages, live) }))
+  if (grouped.messages === messages && grouped.live === live) return grouped.items
+  // Kept from the previous render, as React has it: https://react.dev/reference/react/useState#storing-information-from-previous-renders
+  const next = { messages, live, items: groupRuns(messages, live, grouped.items) }
+  setGrouped(next)
+  return next.items
+}
+
+/**
+ * One item of the conversation. `active` while the agent is still at work on it: the last item, as
+ * it streams. Memoized, so the rest of the history skips each streamed chunk.
+ */
+const ChatRow = memo(function ChatRow({ item, active }: { item: ChatItem; active: boolean }) {
+  if (item.kind === 'run') {
+    // A trigger isn't the person speaking, so it doesn't pull the view to itself.
+    return (
+      <MessageScrollerItem messageId={item.trigger.id}>
+        <TriggerRun run={item} running={active} />
+      </MessageScrollerItem>
+    )
+  }
+  const { message } = item
+  return (
+    <MessageScrollerItem messageId={message.id} scrollAnchor={message.role === 'user'}>
+      <ChatMessage message={message} streaming={active && message.role === 'assistant'} />
+    </MessageScrollerItem>
+  )
+})
 
 /**
  * Every question waiting in the agent's conversation, in the order asked: its own (`interrupts`)
