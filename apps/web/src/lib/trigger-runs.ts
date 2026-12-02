@@ -72,13 +72,24 @@ function hasText(message: UIMessage): boolean {
   return message.role === 'assistant' && message.parts.some((part) => part.type === 'text' && part.content.trim() !== '')
 }
 
+type Run = Extract<ChatItem, { kind: 'run' }>
+
 /**
  * Groups `messages` into runs. `live` holds triggers announced by events for messages that have
  * no metadata yet.
+ *
+ * `previous`, the items of an earlier call, lets the result keep their identity: an item whose
+ * messages are the same objects as before comes back as the same item. While a reply streams, only
+ * the item it belongs to is new, so what renders the others can skip them. It is only a hint: any
+ * `previous` gives the same items.
  */
-export function groupRuns(messages: readonly UIMessage[], live: ReadonlyMap<string, FiredTrigger> = new Map()): ChatItem[] {
+export function groupRuns(
+  messages: readonly UIMessage[],
+  live: ReadonlyMap<string, FiredTrigger> = new Map(),
+  previous: readonly ChatItem[] = [],
+): readonly ChatItem[] {
   const items: ChatItem[] = []
-  let run: Extract<ChatItem, { kind: 'run' }> | null = null
+  let run: Run | null = null
   for (const message of messages) {
     const text = noteText(message)
     const fired = text === null ? null : (readFiredTrigger(message.metadata?.[TRIGGER_KEY]) ?? live.get(message.id) ?? null)
@@ -98,5 +109,40 @@ export function groupRuns(messages: readonly UIMessage[], live: ReadonlyMap<stri
       items.push({ kind: 'message', message })
     }
   }
-  return items
+  return reuse(items, previous)
+}
+
+/** `items`, with each one that equals an item of `previous` replaced by it, or `previous` itself. */
+function reuse(items: ChatItem[], previous: readonly ChatItem[]): readonly ChatItem[] {
+  if (previous.length === 0) return items
+  const earlier = new Map(previous.map((item) => [keyOf(item), item]))
+  let same = items.length === previous.length
+  const reused = items.map((item, index) => {
+    const before = earlier.get(keyOf(item))
+    const kept = before && sameItem(before, item) ? before : item
+    if (kept !== previous[index]) same = false
+    return kept
+  })
+  // Nothing changed: the list itself stays the same too.
+  return same ? previous : reused
+}
+
+function keyOf(item: ChatItem): string {
+  return item.kind === 'run' ? `run:${item.trigger.id}` : item.message.id
+}
+
+function sameItem(a: ChatItem, b: ChatItem): boolean {
+  if (a.kind === 'message') return b.kind === 'message' && a.message === b.message
+  if (b.kind === 'message') return false
+  return (
+    a.trigger === b.trigger &&
+    a.prompt === b.prompt &&
+    sameFired(a.fired, b.fired) &&
+    a.messages.length === b.messages.length &&
+    a.messages.every((message, index) => message === b.messages[index])
+  )
+}
+
+function sameFired(a: FiredTrigger, b: FiredTrigger): boolean {
+  return a.kind === b.kind && a.name === b.name && a.at?.getTime() === b.at?.getTime()
 }
