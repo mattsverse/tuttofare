@@ -6,6 +6,7 @@ import { AgentAvatar } from '@/components/AgentAvatar'
 import { AgentComputer } from '@/components/AgentComputer'
 import { AgentChannels } from '@/components/AgentChannels'
 import { AgentConnectors } from '@/components/AgentConnectors'
+import { AgentMemories } from '@/components/AgentMemories'
 import { AgentSkills } from '@/components/AgentSkills'
 import { AgentFields } from '@/components/AgentFields'
 import { AgentModel, SubagentModel } from '@/components/AgentModel'
@@ -119,6 +120,10 @@ function PanelBody({
 
             <section className="mt-8">
               <AgentSkills agentId={agent.id} />
+            </section>
+
+            <section className="mt-8">
+              <AgentMemories agentId={agent.id} />
             </section>
 
             <section className="mt-8">

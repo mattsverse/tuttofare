@@ -1,5 +1,6 @@
 //! Tools an agent uses to manage itself (its description, its avatar, its schedules, watches,
-//! skills and connectors), to use its computer and to message the other agents of its space.
+//! skills, connectors and memories), to use its computer and to message the other agents of its
+//! space.
 //!
 //! The pi extension in `tools.ts` reaches them over pi's dialog protocol, so it needs no network
 //! access or credentials: each call opens an `editor` dialog titled [`CALL_TITLE`] whose `prefill`
@@ -17,6 +18,7 @@ use super::{AgentRecord, Avatar, AvatarStyle, DesiredState, InputRequest, SkillD
 use crate::computers::{Computers, TakeoverOutcome};
 use crate::db::Db;
 use crate::error::{ApiError, ApiResult};
+use crate::memories;
 use crate::skills::{self, Author, SkillFields};
 use crate::time::now_millis;
 use crate::triggers::{
@@ -163,6 +165,23 @@ enum Call {
         action: String,
         #[serde(default)]
         args: serde_json::Map<String, Value>,
+    },
+    Remember {
+        content: String,
+        pinned: Option<bool>,
+    },
+    Recall {
+        #[serde(default)]
+        query: String,
+        limit: Option<i64>,
+    },
+    UpdateMemory {
+        id: String,
+        content: Option<String>,
+        pinned: Option<bool>,
+    },
+    Forget {
+        id: String,
     },
     ListAgents {},
     SendMessage {
@@ -478,6 +497,10 @@ async fn dispatch(
         Call::RequestTakeover { reason } => {
             request_takeover(agents, agent_id, computer_id, (request_id, run), &reason).await
         }
+        call @ (Call::Remember { .. }
+        | Call::Recall { .. }
+        | Call::UpdateMemory { .. }
+        | Call::Forget { .. }) => dispatch_memory(agents, agent_id, call).await,
         Call::ListAgents {} => list_agents(db, &agent).await,
         Call::SendMessage { to, message } => send_message(agents, &agent, &to, &message).await,
         call @ (Call::SearchConnectors { .. }
@@ -527,6 +550,53 @@ async fn dispatch_computer(
             Ok(json!({"state": computer.state}))
         }
         _ => Err(ApiError::internal("not a computer tool")),
+    }
+}
+
+/// The memory tools, on the agent's own memories.
+async fn dispatch_memory(agents: &Supervisor, agent_id: &str, call: Call) -> ApiResult<Value> {
+    let memories = agents.memories();
+    let missing = |id: &str| {
+        ApiError::BadRequest(
+            "unknown_memory",
+            format!(
+                "You have no memory `{}`. Find its id with recall.",
+                id.trim()
+            ),
+        )
+    };
+    match call {
+        Call::Remember { content, pinned } => {
+            let memory = memories
+                .remember(agent_id, &content, pinned.unwrap_or(false))
+                .await?;
+            Ok(json!(memory))
+        }
+        Call::Recall { query, limit } => {
+            let limit = limit
+                .unwrap_or(memories::DEFAULT_RECALL)
+                .clamp(1, memories::MAX_RECALL);
+            Ok(json!(memories.search(agent_id, &query, limit).await?))
+        }
+        Call::UpdateMemory {
+            id,
+            content,
+            pinned,
+        } => match memories
+            .update(agent_id, &id, content.as_deref(), pinned)
+            .await
+        {
+            Err(ApiError::NotFound) => Err(missing(&id)),
+            outcome => Ok(json!(outcome?)),
+        },
+        Call::Forget { id } => match memories.forget(agent_id, &id).await {
+            Err(ApiError::NotFound) => Err(missing(&id)),
+            outcome => {
+                outcome?;
+                Ok(json!({"forgotten": id.trim()}))
+            }
+        },
+        _ => Err(ApiError::internal("not a memory tool")),
     }
 }
 

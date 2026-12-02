@@ -1,6 +1,7 @@
 // Written by Tuttofare to <home>/.pi/agent/extensions/tuttofare-tools.ts on every start; edits are
 // overwritten. Tools for the agent to manage itself (its description, its avatar, its schedules, its
-// watches, its webhooks, its skills and its connectors) and to message the other agents of its space.
+// watches, its webhooks, its skills, its connectors and its memories) and to message the other agents
+// of its space.
 // Trigger changes are only proposed: an owner of the space approves each one before it is saved.
 // Each call travels to Tuttofare as an `editor` dialog titled "tuttofare:tool", which Tuttofare
 // answers itself (apps/server/src/agents/tools.rs); no person sees it.
@@ -302,6 +303,59 @@ export default function tuttofareTools(pi: ExtensionAPI) {
     label: 'Delete skill',
     description: 'Delete a skill you saved. Skills made by people or other agents can only be deleted by them.',
     parameters: Type.Object({ name: Type.String({ description: 'The skill name from list_skills' }) }),
+  })
+
+  const MemoryId = Type.String({ description: 'The memory id, from recall or your system prompt' })
+
+  tool({
+    name: 'remember',
+    label: 'Remember',
+    description:
+      'Save a memory for your future self: a fact, preference or decision you will need in later conversations. Each memory is one self-contained note, up to 4 KB. Pinned memories are always in your system prompt and may take up to 8 KB of it together; others are found with recall. Only you and the people of your space can see them.',
+    promptGuidelines: [
+      'When you learn something lasting that you will need again (what the person prefers, who is who, where things are, decisions and their reasons), save it with remember.',
+      'Write each memory so it makes sense on its own, without this conversation: say who and what, and dates as dates rather than "today".',
+      'Before remember, recall the topic and change an existing memory with update_memory rather than adding a near-duplicate.',
+      'Pin only what should shape every conversation, such as how the person wants you to work.',
+      'Keep secrets such as passwords or API keys out of memories.',
+      'Save how to do a kind of task as a skill with save_skill, not as a memory.',
+    ],
+    parameters: Type.Object({
+      content: Type.String({ minLength: 1, maxLength: 4096 }),
+      pinned: Type.Optional(Type.Boolean({ description: 'Defaults to false' })),
+    }),
+  })
+
+  tool({
+    name: 'recall',
+    label: 'Recall',
+    description:
+      'Search your memories, best match first. Any of the words may match, and word forms count ("deploying" finds "deploys"). Leave the query empty for your pinned memories, then your latest.',
+    promptGuidelines: [
+      'Before asking the person something they may have told you before, or starting work on a topic you have worked on, recall it.',
+    ],
+    parameters: Type.Object({
+      query: Type.String({ description: 'Words to look for, such as "deploy staging"' }),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: 'Defaults to 10' })),
+    }),
+  })
+
+  tool({
+    name: 'update_memory',
+    label: 'Update memory',
+    description: 'Rewrite one of your memories when it changed or was wrong, or pin or unpin it. Leave out what stays the same.',
+    parameters: Type.Object({
+      id: MemoryId,
+      content: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
+      pinned: Type.Optional(Type.Boolean()),
+    }),
+  })
+
+  tool({
+    name: 'forget',
+    label: 'Forget',
+    description: 'Delete one of your memories, when it no longer holds or the person asks you to forget it.',
+    parameters: Type.Object({ id: MemoryId }),
   })
 
   tool({

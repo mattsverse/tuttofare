@@ -99,7 +99,8 @@ and `PI_OFFLINE=1`. To upgrade pi, run `just pi-checksums <version>`, paste the 
 An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
 
 - Files live in `<data-dir>/agents/<id>/`: `home` (pi settings, `instructions.md`), `work` (its working
-  directory) and `sessions` (history; pi starts with `--continue`, so a restart resumes the conversation).
+  directory), `sessions` (history; pi starts with `--continue`, so a restart resumes the conversation) and
+  `memories.db`.
 - `desired_state` survives restarts: `serve` resumes every running agent once it has bound its port, and
   stops them (without changing the desired state) on shutdown. A pi that exits on its own restarts with
   backoff (1 s doubling to 60 s); `status.last_error` says why.
@@ -171,6 +172,13 @@ An agent is a row in `agents` plus a pi process kept by `agents::Supervisor`:
   questions, like the save and delete approvals, are Tuttofare's own (`Supervisor::ask_person`): they sit in
   `status.pending_input` and are answered with the usual input endpoint, and the run waits until someone
   answers. Stopping the run (`/abort`) withdraws them as denials, since pi cannot stop while one is open. A model that reads the file another way, such as with `bash`, is not stopped.
+- Memories (`apps/server/src/memories.rs`): each agent keeps its own SQLite file, `memories.db`, whatever
+  the main database, with its own migrations (`migrations/memories`, no Postgres twin) and an FTS5 index.
+  Top-level agents get `remember`, `recall`, `update_memory` and `forget`; `system_prompt` appends all their
+  pinned memories (at most 8 KiB of prompt together, checked on save) and up to
+  20 latest (within 8 KiB) at each start. People read them (`GET /api/v1/agents/{id}/memories`,
+  `?query=` searches) but cannot change them. Reading never creates the file; deleting the agent closes it for good (later calls fail rather than
+  reopen it) and removes it.
 - Sub-agents (`agents/subagents.rs`): an agent can start helpers for work that would block it.
   `spawn_subagent` (task, prompt, optional name and model) creates an agent row with a `parent_id`
   and returns at once; `list_subagents`, `message_subagent` (`urgent` steers: pi reads it after the

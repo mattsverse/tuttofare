@@ -79,7 +79,12 @@ async fn runs_an_agent_with_its_config_and_secrets() {
             std::path::absolute(&instructions).unwrap().display(),
         )
     );
-    assert_eq!(std::fs::read_to_string(&instructions).unwrap(), "Be brief.");
+    // The agent's instructions, then what it remembers.
+    let system = std::fs::read_to_string(&instructions).unwrap();
+    assert!(
+        system.starts_with("Be brief.\n\n## Your memory\n"),
+        "{system}"
+    );
     assert_eq!(
         std::fs::read_to_string(home.join("secret")).unwrap().trim(),
         "sk-test"

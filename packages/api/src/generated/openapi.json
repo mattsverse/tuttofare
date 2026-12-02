@@ -1524,6 +1524,58 @@
         }
       }
     },
+    "/api/v1/agents/{id}/memories": {
+      "get": {
+        "tags": [
+          "memories"
+        ],
+        "summary": "The agent's memories: those matching `query`, best match first, or else pinned ones then the\nlatest. Only the agent writes them.",
+        "operationId": "listAgentMemories",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Agent id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "description": "Words to look for",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Memory"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agents/{id}/messages": {
       "get": {
         "tags": [
@@ -7820,6 +7872,40 @@
           },
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "Memory": {
+        "type": "object",
+        "description": "A memory of an agent.",
+        "required": [
+          "id",
+          "content",
+          "pinned",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "What the agent wrote down."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Epoch milliseconds."
+          },
+          "id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "Pinned memories are always in the agent's system prompt."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Epoch milliseconds."
           }
         }
       },

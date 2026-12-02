@@ -908,6 +908,29 @@ export type LoginRequest = {
 };
 
 /**
+ * A memory of an agent.
+ */
+export type Memory = {
+    /**
+     * What the agent wrote down.
+     */
+    content: string;
+    /**
+     * Epoch milliseconds.
+     */
+    created_at: number;
+    id: string;
+    /**
+     * Pinned memories are always in the agent's system prompt.
+     */
+    pinned: boolean;
+    /**
+     * Epoch milliseconds.
+     */
+    updated_at: number;
+};
+
+/**
  * What the agent did with a message.
  */
 export type MessageDisposition = 'started' | 'queued' | 'handled';
@@ -2480,6 +2503,35 @@ export type AnswerInputResponses = {
 };
 
 export type AnswerInputResponse = AnswerInputResponses[keyof AnswerInputResponses];
+
+export type ListAgentMemoriesData = {
+    body?: never;
+    path: {
+        /**
+         * Agent id
+         */
+        id: string;
+    };
+    query?: {
+        /**
+         * Words to look for
+         */
+        query?: string;
+    };
+    url: '/api/v1/agents/{id}/memories';
+};
+
+export type ListAgentMemoriesErrors = {
+    404: Problem;
+};
+
+export type ListAgentMemoriesError = ListAgentMemoriesErrors[keyof ListAgentMemoriesErrors];
+
+export type ListAgentMemoriesResponses = {
+    200: Array<Memory>;
+};
+
+export type ListAgentMemoriesResponse = ListAgentMemoriesResponses[keyof ListAgentMemoriesResponses];
 
 export type ListMessagesData = {
     body?: never;
