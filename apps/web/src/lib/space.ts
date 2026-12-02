@@ -1,6 +1,5 @@
 import { listSpacesOptions, type Space } from '@tuttofare/api'
 import { useQuery } from '@tanstack/react-query'
-import { useCallback } from 'react'
 import { useParams } from 'react-router'
 
 // The space this browser last opened, so `/` and links without a space land there.
@@ -49,5 +48,5 @@ export function useSpacePath() {
 /** Builds app links inside the current space: `to('/agents/x')` is `/s/<space>/agents/x`. */
 export function useSpaceLink(): (path: string) => string {
   const spaceId = useSpaceId()
-  return useCallback((path: string) => `/s/${spaceId}${path}`, [spaceId])
+  return (path: string) => `/s/${spaceId}${path}`
 }

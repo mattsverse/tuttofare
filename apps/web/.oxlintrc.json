@@ -24,7 +24,9 @@
           "**/*.css"
         ]
       }
-    ]
+    ],
+    "react/todo": "error",
+    "react/unsupported-syntax": "error"
   },
   "ignorePatterns": [
     "dist",

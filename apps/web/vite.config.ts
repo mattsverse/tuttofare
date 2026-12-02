@@ -12,7 +12,8 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-  plugins: [react(), tailwindcss()],
+  // The React Compiler (oxc-transform-react). oxlint reports what it can't compile (`react/todo`).
+  plugins: [react({ compiler: true }), tailwindcss()],
   server: {
     host: '127.0.0.1',
     port: 8888,

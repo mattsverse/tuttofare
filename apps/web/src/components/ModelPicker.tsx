@@ -1,6 +1,6 @@
-import { listProvidersOptions } from '@tuttofare/api'
+import { listProvidersOptions, type ProviderOption } from '@tuttofare/api'
 import { useQuery } from '@tanstack/react-query'
-import { useId, useMemo, useState } from 'react'
+import { useId, useState } from 'react'
 import {
   Combobox,
   ComboboxCollection,
@@ -52,45 +52,12 @@ export function ModelPicker({ name, label = 'Model', emptyChoice, defaultValue, 
     setResets((n) => n + 1)
   }
 
-  const all = useMemo(() => providers.data?.providers ?? [], [providers.data])
-  // Keep an agent's current provider listed even if it was disconnected since.
-  const currentProviderId = defaultValue?.split('/')[0]
-  const usable = useMemo(
-    () => all.filter((p) => p.connected || p.id === currentProviderId),
-    [all, currentProviderId],
-  )
-  const modelGroups = useMemo(() => toGroups(usable), [usable])
-  const empty = useMemo(() => (emptyChoice ? emptyItem(emptyChoice) : null), [emptyChoice])
-  const groups = useMemo(
-    () => (empty ? [{ value: '__empty', label: 'Default', items: [empty] }, ...modelGroups] : modelGroups),
-    [empty, modelGroups],
-  )
-
-  // Until the person picks something, show the agent's current model.
-  const initial = useMemo(() => {
-    if (!defaultValue) return empty
-    const listed = groups.flatMap((group) => group.items).find((item) => item.value === defaultValue)
-    if (listed) return listed
-    const [providerId, ...rest] = defaultValue.split('/')
-    const provider = usable.find((p) => p.id === providerId)
-    return {
-      value: defaultValue,
-      label: rest.join('/'),
-      modelId: rest.join('/'),
-      providerId,
-      providerName: provider?.name ?? providerId,
-      detail: '',
-      custom: true,
-    }
-  }, [defaultValue, empty, groups, usable])
+  const { usable, modelGroups, empty, groups, initial } = modelChoices(providers.data?.providers ?? [], defaultValue, emptyChoice)
   const value = touched ? selected : initial
 
   const custom = customItem(query, usable)
   const items = custom ? [{ value: '__custom', label: 'Not in the list', items: [custom] }, ...groups] : groups
-  const matches = useMemo(
-    () => modelGroups.reduce((count, group) => count + group.items.filter((item) => matchesQuery(item, query)).length, 0),
-    [modelGroups, query],
-  )
+  const matches = modelGroups.reduce((count, group) => count + group.items.filter((item) => matchesQuery(item, query)).length, 0)
 
   if (providers.isSuccess && usable.length === 0) {
     return (
@@ -194,6 +161,47 @@ export function ModelPicker({ name, label = 'Model', emptyChoice, defaultValue, 
       </p>
     </div>
   )
+}
+
+/**
+ * The providers' models in groups, after the empty choice if there is one, and the choice that shows
+ * until the person picks something: the model in use.
+ */
+function modelChoices(
+  providers: ProviderOption[],
+  defaultValue: string | undefined,
+  emptyChoice: ModelPickerProps['emptyChoice'],
+) {
+  // Keep an agent's current provider listed even if it was disconnected since.
+  const currentProviderId = defaultValue?.split('/')[0]
+  const usable = providers.filter((p) => p.connected || p.id === currentProviderId)
+  const modelGroups = toGroups(usable)
+  const empty = emptyChoice ? emptyItem(emptyChoice) : null
+  const groups = empty ? [{ value: '__empty', label: 'Default', items: [empty] }, ...modelGroups] : modelGroups
+  return { usable, modelGroups, empty, groups, initial: currentItem(defaultValue, empty, groups, usable) }
+}
+
+/** The model in use: its listed choice, one made up for a model no longer listed, or `empty`. */
+function currentItem(
+  value: string | undefined,
+  empty: ModelItem | null,
+  groups: ModelGroup[],
+  usable: ProviderOption[],
+): ModelItem | null {
+  if (!value) return empty
+  const listed = groups.flatMap((group) => group.items).find((item) => item.value === value)
+  if (listed) return listed
+  const [providerId = '', ...rest] = value.split('/')
+  const provider = usable.find((p) => p.id === providerId)
+  return {
+    value,
+    label: rest.join('/'),
+    modelId: rest.join('/'),
+    providerId,
+    providerName: provider?.name ?? providerId,
+    detail: '',
+    custom: true,
+  }
 }
 
 /** The choice that submits no model, listed first. */
